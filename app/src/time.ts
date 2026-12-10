@@ -19,19 +19,38 @@ function onShopClock(ts: number) {
   return { date: new Date((ts + offset) * 1000), timeZone: 'UTC' };
 }
 
+const shopLocale = () => boot.value?.bcp47 || undefined;
+const fmtCache = new Map<string, Intl.DateTimeFormat>();
+
+function getFormatter(locale: string | undefined, timeZone: string, variant: 'time' | 'date' | 'datetime'): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}|${timeZone}|${variant}`;
+  let fmt = fmtCache.get(key);
+  if (!fmt) {
+    const opts: Intl.DateTimeFormatOptions =
+      variant === 'time'
+        ? { timeZone, hour: 'numeric', minute: 'numeric', second: 'numeric' }
+        : variant === 'date'
+          ? { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' }
+          : { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' };
+    fmt = new Intl.DateTimeFormat(locale, opts);
+    fmtCache.set(key, fmt);
+  }
+  return fmt;
+}
+
 export function shopTime(ts: number) {
   const { date, timeZone } = onShopClock(ts);
-  return date.toLocaleTimeString(undefined, { timeZone });
+  return getFormatter(shopLocale(), timeZone, 'time').format(date);
 }
 
 export function shopDate(ts: number) {
   const { date, timeZone } = onShopClock(ts);
-  return date.toLocaleDateString(undefined, { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' });
+  return getFormatter(shopLocale(), timeZone, 'date').format(date);
 }
 
 export function shopDateTime(ts: number) {
   const { date, timeZone } = onShopClock(ts);
-  return date.toLocaleString(undefined, { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+  return getFormatter(shopLocale(), timeZone, 'datetime').format(date);
 }
 
 /** A report date, independent of the device's timezone and date format. */

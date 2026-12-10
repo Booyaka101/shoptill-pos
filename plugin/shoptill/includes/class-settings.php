@@ -19,6 +19,11 @@ final class Settings {
 		add_action( 'woocommerce_update_options_' . self::TAB, array( __CLASS__, 'save' ) );
 		add_action( 'woocommerce_admin_field_shoptill_registers', array( __CLASS__, 'output_registers_field' ) );
 		add_filter( 'woocommerce_admin_settings_sanitize_option_shoptill_registers', array( __CLASS__, 'sanitize_registers' ) );
+		add_filter( 'woocommerce_admin_settings_sanitize_option_shoptill_receipt_logo', array( __CLASS__, 'sanitize_url_option' ) );
+	}
+
+	public static function sanitize_url_option( $value ) {
+		return esc_url_raw( Plugin::text( $value ), array( 'http', 'https' ) );
 	}
 
 	public static function add_tab( $tabs ) {
@@ -218,6 +223,31 @@ final class Settings {
 			'type'    => 'checkbox',
 			'default' => 'no',
 		),
+		array(
+			'title'   => __( 'Cashiers may add custom items', 'shoptill' ),
+			'desc'    => __( 'Let accounts that cannot edit products add custom sale items priced above zero.', 'shoptill' ),
+			'id'      => 'shoptill_cashier_custom_items',
+			'type'    => 'checkbox',
+			'default' => 'yes',
+		),
+		array(
+			'title'   => __( 'Use delivery address for tax', 'shoptill' ),
+			'desc'    => __( 'Calculate tax using the customer delivery address instead of the store address on delivery orders.', 'shoptill' ),
+			'id'      => 'shoptill_destination_tax',
+			'type'    => 'checkbox',
+			'default' => 'no',
+		),
+		array(
+			'title'   => __( 'Cash rounding', 'shoptill' ),
+			'desc'    => __( 'Round cash payments to the nearest 5 cents (0.05) for currencies without 1-cent coins.', 'shoptill' ),
+			'id'      => 'shoptill_cash_rounding',
+			'type'    => 'select',
+			'default' => 'none',
+			'options' => array(
+				'none' => __( 'None', 'shoptill' ),
+				'5c'   => __( 'Nearest 5 cents (0.05)', 'shoptill' ),
+			),
+		),
 			array(
 				'type' => 'sectionend',
 				'id'   => 'shoptill_orders',
@@ -364,6 +394,10 @@ final class Settings {
 		return 'yes' === get_option( 'shoptill_' . $name, $default );
 	}
 
+	public static function cash_rounding() {
+		return '5c' === get_option( 'shoptill_cash_rounding', 'none' ) ? '5c' : 'none';
+	}
+
 	/**
 	 * A text setting as plain text. WooCommerce saves them HTML-encoded, and the till prints them as text.
 	 */
@@ -398,7 +432,7 @@ final class Settings {
 					)
 				)
 			),
-			'logo'       => get_option( 'shoptill_receipt_logo', '' ),
+			'logo'       => esc_url_raw( (string) get_option( 'shoptill_receipt_logo', '' ), array( 'http', 'https' ) ),
 			'header'     => self::text( 'shoptill_receipt_header' ),
 			'footer'     => self::text( 'shoptill_receipt_footer' ),
 			'phone'      => self::text( 'shoptill_store_phone' ),

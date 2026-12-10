@@ -1,119 +1,178 @@
 /**
- * ESC/POS receipt building and printing over WebUSB.
- *
- * Thermal printers sold to shops speak Epson's ESC/POS command set over USB:
- * bytes in, paper out, no driver and no print dialog. This module turns the
- * same Receipt the on-screen preview renders into that byte stream, plus the
- * two commands a shop can hear across the counter: the cash-drawer kick and
- * the auto-cutter.
+ * ESC/POS receipt building and printing across WebUSB, WebSerial, WebBluetooth,
+ * Epson ePOS-Print, Star WebPRNT, and local print bridges.
  */
-
-
-// The stock DOM lib in this build predates WebUSB's types; the surface the
-// till uses is declared here so the rest of the module stays typed.
-declare global {
-interface USBEndpoint {
-  endpointNumber: number;
-  direction: 'in' | 'out';
-  type: 'bulk' | 'interrupt' | 'isochronous';
-}
-interface USBAlternateInterface {
-  alternateSetting?: number;
-  interfaceClass: number;
-  endpoints: USBEndpoint[];
-}
-interface USBInterface {
-  interfaceNumber: number;
-  alternates: USBAlternateInterface[];
-}
-interface USBConfiguration {
-  interfaces: USBInterface[];
-}
-interface USBDevice {
-  opened?: boolean;
-  productName?: string;
-  configuration: USBConfiguration | null;
-  open(): Promise<void>;
-  selectConfiguration(n: number): Promise<void>;
-  claimInterface(n: number): Promise<void>;
-  selectAlternateInterface?(interfaceNumber: number, alternateSetting: number): Promise<void>;
-  transferOut(endpoint: number, data: BufferSource): Promise<unknown>;
-}
-interface USBConnectionEvent extends Event {
-  device: USBDevice;
-}
-interface USB {
-  requestDevice(opts: { filters: { classCode?: number }[] }): Promise<USBDevice>;
-  getDevices(): Promise<USBDevice[]>;
-  addEventListener(t: 'connect' | 'disconnect', f: (e: USBConnectionEvent) => void): void;
-}
-interface Navigator {
-  usb?: USB;
-}
-}
-
+import { computed } from '@preact/signals';
 import type { Receipt } from './db';
-import { decimals, money } from './money';
+import type { FiscalReceiptInfo, TaxBreakdownRow } from './fiscal/types';
+import { decimals, getCurrency, money } from './money';
+import { escposQr } from './qr';
+import {
+  activeTransport,
+  rasterizeReceipt,
+  sendViaActiveTransport,
+  webUsbTransport,
+  type CutterMode,
+  type DrawerPin,
+  type EscPosCodepage,
+  type PrinterDescriptor,
+  type PrinterError,
+  type PrinterErrorCode,
+  type PrintOptions,
+  type ThermalStoreInfo,
+} from './print';
+import { printCodepage, printCutter, printDrawerPin, printFeedLines, printRenderMode } from './prefs';
 import { boot } from './state';
 import { shopDateTime } from './time';
-import { signal } from '@preact/signals';
+
+export type {
+  CutterMode,
+  DrawerPin,
+  EscPosCodepage,
+  PrinterDescriptor,
+  PrinterError,
+  PrinterErrorCode,
+  PrintOptions,
+  ThermalStoreInfo,
+};
 
 // -- command helpers (bytes assembled with plain arrays; no deps) --
 
 const ESC = 0x1b;
 const GS = 0x1d;
 
+export const CODEPAGE_BYTES: Record<EscPosCodepage, number> = {
+  cp437: 0,
+  cp850: 2,
+  cp858: 19,
+  cp866: 17,
+  cp1251: 73,
+  cp1252: 16,
+  wpc1256: 22,
+};
+
 const init = () => [ESC, 0x40]; // ESC @ : reset to defaults
+export const selectCodepage = (cp: EscPosCodepage) => [ESC, 0x74, CODEPAGE_BYTES[cp] ?? 0];
 const align = (n: 0 | 1 | 2) => [ESC, 0x61, n];
 const bold = (on: boolean) => [ESC, 0x45, on ? 1 : 0];
-const size = (w: 1 | 2, h: 1 | 2) => [GS, 0x21, (w - 1) << 4 | (h - 1)];
+const size = (w: 1 | 2, h: 1 | 2) => [GS, 0x21, ((w - 1) << 4) | (h - 1)];
 const feed = (n: number) => [ESC, 0x64, n]; // feed n lines
-const cut = () => [GS, 0x56, 66, 0]; // partial cut
-/** Kick drawer pin 2 for ~100ms: the standard pulse for Epson-compatible drawers. */
-const kickDrawer = () => [ESC, 0x70, 0, 25, 250];
+
+export function buildCut(mode: CutterMode = 'partial'): number[] {
+  if (mode === 'none') return [];
+  return mode === 'full' ? [GS, 0x56, 65, 0] : [GS, 0x56, 66, 0];
+}
+
+export function buildDrawerKick(pin: DrawerPin = 'pin2'): number[] {
+  if (pin === 'none') return [];
+  if (pin === 'pin5') return [ESC, 0x70, 1, 25, 250];
+  if (pin === 'both') return [ESC, 0x70, 0, 25, 250, ESC, 0x70, 1, 25, 250];
+  return [ESC, 0x70, 0, 25, 250];
+}
+
+const CHAR_MAP: Record<string, string> = {
+  '€': 'EUR', '£': 'GBP', '¥': 'JPY ', '₹': 'INR ', '₩': 'KRW ', '฿': 'THB ', '₺': 'TRY ',
+  '₪': 'ILS ', '₱': 'PHP ', '₦': 'NGN ', '₫': 'VND', '₽': 'RUB ', '₴': 'UAH ', '₡': 'CRC ',
+  '₲': 'PYG ', '₵': 'GHS ', '₸': 'KZT ', '৳': 'BDT ', '₨': 'PKR ', '﷼': 'SAR ', '₮': 'MNT ',
+  '₭': 'LAK ', '៛': 'KHR ', '₾': 'GEL ', '₼': 'AZN ', '元': 'CNY ',
+  '×': 'x', '−': '-', '–': '-', '\u2014': '-', '’': "'", '‘': "'",
+  '“': '"', '”': '"', '…': '...', '•': '*', '→': '->',
+  'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e', 'á': 'a', 'à': 'a', 'â': 'a', 'ä': 'a', 'ă': 'a', 'ą': 'a', 'å': 'a',
+  'ç': 'c', 'ć': 'c', 'č': 'c', 'ď': 'd', 'đ': 'd', 'ě': 'e', 'ę': 'e', 'ğ': 'g',
+  'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i', 'ı': 'i', 'İ': 'I', 'ł': 'l', 'ń': 'n', 'ň': 'n', 'ñ': 'n',
+  'ó': 'o', 'ò': 'o', 'ô': 'o', 'ö': 'o', 'ø': 'o', 'ơ': 'o', 'ř': 'r',
+  'ś': 's', 'š': 's', 'ş': 's', 'ș': 's', 'ť': 't', 'ț': 't',
+  'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u', 'ů': 'u', 'ư': 'u', 'ý': 'y', 'ÿ': 'y',
+  'ź': 'z', 'ż': 'z', 'ž': 'z', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe',
+};
+const ALL_CHAR_MAP: Record<string, string> = { ...CHAR_MAP };
+for (const [k, v] of Object.entries(CHAR_MAP)) {
+  const up = k.toUpperCase();
+  if (!(up in ALL_CHAR_MAP)) ALL_CHAR_MAP[up] = v.toUpperCase();
+}
+
+function encodeForCodepage(ch: string, code: number, cp: EscPosCodepage): number | null {
+  if (cp === 'cp858' && ch === '€') return 0xd5;
+  if (cp === 'cp1252') {
+    if (ch === '€') return 0x80;
+    if (code >= 0xa0 && code <= 0xff) return code;
+  }
+  if (cp === 'cp866') {
+    if (code >= 0x0410 && code <= 0x043f) return code - 0x0410 + 0x80;
+    if (code >= 0x0440 && code <= 0x044f) return code - 0x0440 + 0xe0;
+    if (code === 0x0401) return 0xf0;
+    if (code === 0x0451) return 0xf1;
+  }
+  if (cp === 'cp1251') {
+    if (code >= 0x0410 && code <= 0x044f) return code - 0x0410 + 0xc0;
+    if (code === 0x0401) return 0xa8;
+    if (code === 0x0451) return 0xb8;
+  }
+  if (cp === 'wpc1256') {
+    if (code >= 0x0621 && code <= 0x063a) return code - 0x0621 + 0xc1;
+    if (code >= 0x0641 && code <= 0x064a) return code - 0x0641 + 0xe5;
+  }
+  return null;
+}
 
 /**
  * ESC/POS printers are 8-bit, not UTF-8. Most receipt text fits CP437 after
- * transliterating the common accents; anything unmappable becomes '?', which
- * prints, rather than mojibake, which doesn't.
+ * transliterating accents and substituting ISO codes for non-CP437 currency symbols;
+ * when a non-CP437 codepage is configured, native codepage bytes are emitted.
  */
-export function encodeText(s: string): number[] {
-  const map: Record<string, string> = {
-    '€': 'EUR', '£': 'GBP', '×': 'x', '−': '-', '–': '-', '—': '-', '’': "'", '‘': "'",
-    '“': '"', '”': '"', '…': '...', '•': '*', '→': '->', 'é': 'e', 'è': 'e', 'ê': 'e',
-    'ë': 'e', 'á': 'a', 'à': 'a', 'â': 'a', 'ä': 'a', 'ç': 'c', 'í': 'i', 'ì': 'i',
-    'î': 'i', 'ï': 'i', 'ó': 'o', 'ò': 'o', 'ô': 'o', 'ö': 'o', 'ú': 'u', 'ù': 'u',
-    'û': 'u', 'ü': 'u', 'ñ': 'n', 'ß': 'ss',
-  };
-  const upper: Record<string, string> = {};
-  for (const [k, v] of Object.entries(map)) upper[k.toUpperCase()] = v.toUpperCase();
-  const all = { ...map, ...upper };
+export function encodeText(s: string, codepage: EscPosCodepage = 'cp437'): number[] {
+  let input = s;
+  const cur = getCurrency();
+  if (cur.symbol && cur.code && input.includes(cur.symbol)) {
+    const hasCustomCurrencyGlyph = [...cur.symbol].some((ch) => {
+      const cp = ch.codePointAt(0)!;
+      return cp >= 0x7f && cp !== 0xb0 && ch !== '€' && ch !== '£' && (!CHAR_MAP[ch] || cur.symbol.length > 1 || (ch === '¥' && cur.code === 'CNY'));
+    });
+    if (hasCustomCurrencyGlyph) {
+      input = input.split(cur.symbol).join(`${cur.code} `).replace(new RegExp(`${cur.code}  +`, 'g'), `${cur.code} `);
+    }
+  }
   const out: number[] = [];
-  for (const ch of s.normalize('NFC').replace(/\t/g, '    ')) {
+  for (const ch of input.normalize('NFC').replace(/\t/g, '    ')) {
     const code = ch.codePointAt(0)!;
     if (code === 0x0a || (code >= 0x20 && code < 0x7f)) {
       out.push(code);
-    } else if (code < 0x20 || code === 0x7f) {
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) {
       // Strip ASCII control characters (except \n) so product/customer text cannot inject ESC/POS commands.
       continue;
-    } else if (code === 0xb0) {
+    }
+    if (codepage !== 'cp437') {
+      const native = encodeForCodepage(ch, code, codepage);
+      if (native !== null) {
+        out.push(native);
+        continue;
+      }
+    }
+    if (code === 0xb0) {
       out.push(0xf8); // CP437 degree sign
-    } else if (all[ch]) {
-      for (const c of all[ch]) out.push(c.codePointAt(0)!);
+    } else if (ALL_CHAR_MAP[ch]) {
+      for (const c of ALL_CHAR_MAP[ch]) out.push(c.codePointAt(0)!);
     } else {
-      out.push(0x3f); // '?'
+      const stripped = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (stripped && [...stripped].every((c) => c.codePointAt(0)! >= 0x20 && c.codePointAt(0)! < 0x7f)) {
+        for (const c of stripped) out.push(c.codePointAt(0)!);
+      } else {
+        out.push(0x3f); // '?'
+      }
     }
   }
   return out;
 }
 
 const paperWidth = (storeWidth?: '80' | '58' | 'a4') => ((storeWidth ?? boot.value?.store.width) === '58' ? 32 : 42);
-const text = (s: string) => [...encodeText(s), 0x0a];
+const text = (s: string, cp: EscPosCodepage = 'cp437') => [...encodeText(s, cp), 0x0a];
 
-function fitEncoded(s: string, maxBytes: number): number[] {
+function fitEncoded(s: string, maxBytes: number, cp: EscPosCodepage = 'cp437'): number[] {
   const out: number[] = [];
   for (const ch of s.normalize('NFC')) {
-    const bytes = encodeText(ch);
+    const bytes = encodeText(ch, cp);
     if (out.length + bytes.length > maxBytes) break;
     out.push(...bytes);
   }
@@ -121,50 +180,60 @@ function fitEncoded(s: string, maxBytes: number): number[] {
 }
 
 /** Left column and right column on one line, single line of padding between, measured in encoded bytes. */
-const columns = (left: string, right: string, width = 42): number[] => {
-  const rBytes = fitEncoded(right, Math.max(0, width - 2));
-  const lBytes = fitEncoded(left, Math.max(1, width - rBytes.length - 1));
+const columns = (left: string, right: string, width = 42, cp: EscPosCodepage = 'cp437'): number[] => {
+  const rBytes = fitEncoded(right, Math.max(0, width - 2), cp);
+  const lBytes = fitEncoded(left, Math.max(1, width - rBytes.length - 1), cp);
   const gap = Math.max(1, width - lBytes.length - rBytes.length);
   return [...lBytes, ...new Array<number>(gap).fill(0x20), ...rBytes, 0x0a];
 };
 
 /** Word-wrap a paragraph to the paper width in encoded bytes, for addresses and notes. */
-const wrapped = (s: string, width = 42): number[] => {
+const wrapped = (s: string, width = 42, cp: EscPosCodepage = 'cp437'): number[] => {
   const out: number[] = [];
   for (const paragraph of s.split('\n')) {
     let line = '';
     let lineBytes = 0;
     for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      const wordBytes = encodeText(word).length;
+      const wordBytes = encodeText(word, cp).length;
       if (line && lineBytes + 1 + wordBytes > width) {
-        out.push(...text(line));
+        out.push(...text(line, cp));
         line = word;
         lineBytes = wordBytes;
       } else if (!line && wordBytes > width) {
         let chunk = '';
         for (const ch of word.normalize('NFC')) {
-          if (encodeText(chunk + ch).length > width && chunk) {
-            out.push(...text(chunk));
+          if (encodeText(chunk + ch, cp).length > width && chunk) {
+            out.push(...text(chunk, cp));
             chunk = ch;
           } else {
             chunk += ch;
           }
         }
         line = chunk;
-        lineBytes = encodeText(line).length;
+        lineBytes = encodeText(line, cp).length;
       } else {
         line = line ? `${line} ${word}` : word;
-        lineBytes = line ? encodeText(line).length : 0;
+        lineBytes = line ? encodeText(line, cp).length : 0;
       }
     }
-    out.push(...text(line));
+    out.push(...text(line, cp));
   }
   return out;
 };
 
+export type ThermalReceipt = Receipt & {
+  fiscal?: FiscalReceiptInfo;
+  fiscalNumber?: string;
+  fiscalHash?: string;
+  fiscalQr?: string;
+  copyNumber?: number;
+  taxBreakdown?: TaxBreakdownRow[];
+};
+
 /** The full receipt byte stream. Exposed for the byte-level unit tests. */
-export function escposReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string; width?: '80' | '58' | 'a4' }): number[] {
-  const width = paperWidth(store.width);
+export function escposReceipt(r: ThermalReceipt, store: ThermalStoreInfo, opts?: PrintOptions): number[] {
+  const cp = opts?.codepage ?? 'cp437';
+  const width = paperWidth(opts?.width ?? store.width);
   const divider = '-'.repeat(width);
   const eps = 0.5 * 10 ** -decimals();
   const out: number[] = [];
@@ -172,192 +241,135 @@ export function escposReceipt(r: Receipt, store: { name: string; address?: strin
     for (const row of rows) out.push(...(Array.isArray(row) ? row : [row]));
   };
 
-  push(init(), align(1), bold(true), size(2, 2), text(store.name.toUpperCase()), size(1, 1), bold(false));
-  if (store.address?.length) push(align(1), ...wrapped(store.address.join('\n'), width));
-  push(align(1), text(''));
+  push(init());
+  if (cp !== 'cp437') push(selectCodepage(cp));
+  push(align(1), bold(true), size(2, 2), text(store.name.toUpperCase(), cp), size(1, 1), bold(false));
+  if (store.address?.length) push(align(1), ...wrapped(store.address.join('\n'), width, cp));
+  if (store.phone) push(align(1), ...wrapped(store.phone, width, cp));
+  if (store.header) push(align(1), ...wrapped(store.header, width, cp));
+  if (store.tax_number) push(align(1), ...wrapped(`Tax no. ${store.tax_number}`, width, cp));
+  push(align(1), text('', cp));
   push(
     align(0),
-    text(shopDateTime(r.date / 1000)),
-    columns(r.number ? `Order ${r.number}` : 'Receipt', `${r.register} - ${r.cashier}`, width),
-    text(divider),
+    text(shopDateTime(r.date / 1000), cp),
+    columns(r.number ? `Order ${r.number}` : 'Receipt', `${r.register} - ${r.cashier}`, width, cp),
+    text(divider, cp),
   );
 
   for (const l of r.lines) {
-    push(columns(`${l.qty} x ${l.name}`, money(l.total), width));
-    if (l.meta) push(...wrapped(`    ${l.meta}`, width));
-    if (l.discount > eps) push(columns('    less discount', `-${money(l.discount)}`, width));
+    push(columns(`${l.qty} x ${l.name}`, money(l.total), width, cp));
+    const sub = [l.meta, store.show_sku && l.sku ? l.sku : ''].filter(Boolean).join(' · ');
+    if (sub) push(...wrapped(`    ${sub}`, width, cp));
+    if (l.discount > eps) push(columns('    less discount', `-${money(l.discount)}`, width, cp));
   }
-  push(text(divider));
+  push(text(divider, cp));
   if (!r.gift) {
     if (r.subtotal - r.discount > r.total - (r.prices_include_tax ? r.tax : 0) + eps || r.discount > eps) {
-      push(columns('Subtotal', money(r.subtotal), width));
-      if (r.discount > eps) push(columns('Discount', `-${money(r.discount)}`, width));
-      for (const c of r.coupons) push(columns(`  ${c.code}`, `-${money(c.discount)}`, width));
+      push(columns('Subtotal', money(r.subtotal), width, cp));
+      if (r.discount > eps) push(columns('Discount', `-${money(r.discount)}`, width, cp));
+      for (const c of r.coupons) push(columns(`  ${c.code}`, `-${money(c.discount)}`, width, cp));
     }
     for (const t of r.taxes) {
-      push(columns(r.prices_include_tax ? `Includes ${t.label}` : t.label, money(t.amount), width));
+      push(columns(r.prices_include_tax ? `Includes ${t.label}` : t.label, money(t.amount), width, cp));
     }
-    if (r.delivery) push(columns(r.delivery.label || 'Delivery', money(r.delivery.amount), width));
-    for (const f of r.fees ?? []) push(columns(f.label, money(f.amount), width));
-    push(bold(true), size(2, 1), columns('TOTAL', money(r.total), width), size(1, 1), bold(false));
-    for (const p of r.payments) {
-      push(columns(p.label, money(p.amount), width));
-      if (p.tendered !== undefined && p.change !== undefined && p.change > eps) {
-        push(columns('    tendered', money(p.tendered), width), columns('    change', money(p.change), width));
+    const breakdown = r.taxBreakdown ?? r.fiscal?.tax_breakdown;
+    if (breakdown?.length) {
+      push(text(divider, cp), columns('Tax rate', 'Net / Tax / Gross', width, cp));
+      for (const b of breakdown) {
+        push(columns(`${b.label} (${b.rate}%)`, `${money(b.net)} / ${money(b.tax)} / ${money(b.gross)}`, width, cp));
       }
     }
-    if (r.owed && r.owed > eps) push(columns('Still owed', money(r.owed), width));
+    if (r.taxExempt) push(text('Tax exempt', cp));
+    if (r.delivery) push(columns(r.delivery.label || 'Delivery', money(r.delivery.amount), width, cp));
+    for (const f of r.fees ?? []) push(columns(f.label, money(f.amount), width, cp));
+    const totalStr = money(r.total);
+    const halfWidth = Math.floor(width / 2);
+    if (encodeText('TOTAL', cp).length + 1 + encodeText(totalStr, cp).length <= halfWidth) {
+      push(bold(true), size(2, 1), columns('TOTAL', totalStr, halfWidth, cp), size(1, 1), bold(false));
+    } else {
+      push(bold(true), size(1, 2), columns('TOTAL', totalStr, width, cp), size(1, 1), bold(false));
+    }
+    for (const p of r.payments) {
+      push(columns(p.label, money(p.amount), width, cp));
+      if (p.reference) push(...wrapped(`    Ref: ${p.reference}`, width, cp));
+      if (p.tendered !== undefined && p.change !== undefined && p.change > eps) {
+        push(columns('    tendered', money(p.tendered), width, cp), columns('    change', money(p.change), width, cp));
+      }
+    }
+    if (r.owed && r.owed > eps) push(columns('Still owed', money(r.owed), width, cp));
+    if (r.refunded > eps) push(columns('Refunded', `-${money(r.refunded)}`, width, cp));
   }
   if (r.fulfil) {
-    push(text(''), bold(true), text(r.fulfil.how === 'collect' ? 'TO COLLECT' : 'TO DELIVER'), bold(false));
-    push(...wrapped(r.fulfil.to.join(', '), width));
+    push(text('', cp), bold(true), text(r.fulfil.how === 'collect' ? 'TO COLLECT' : 'TO DELIVER', cp), bold(false));
+    push(...wrapped(r.fulfil.to.join(', '), width, cp));
   }
-  if (r.customer) push(columns('Customer', r.customer, width));
-  if (r.note) push(text(''), ...wrapped(`Note: ${r.note}`, width));
-  if (r.copy) push(align(1), text('** COPY **'));
-  if (r.gift) push(align(1), text('** GIFT RECEIPT **'));
-  if (store.footer) push(align(1), text(''), ...wrapped(store.footer, width));
-  push(align(1), feed(3), cut());
+  if (r.customer) push(columns('Customer', r.customer, width, cp));
+  if (r.note) push(text('', cp), ...wrapped(`Note: ${r.note}`, width, cp));
+  const copyNum = r.copyNumber ?? r.fiscal?.copy_number;
+  if (r.copy || (copyNum && copyNum > 0)) {
+    push(align(1), text(copyNum && copyNum > 0 ? `** COPY #${copyNum} **` : '** COPY **', cp));
+  }
+  if (r.gift) push(align(1), text('** GIFT RECEIPT **', cp));
+  const docNum = r.fiscalNumber ?? r.fiscal?.doc_number;
+  const entryHash = r.fiscalHash ?? r.fiscal?.entry_hash;
+  if (docNum) push(align(0), columns('Fiscal doc', docNum, width, cp));
+  if (entryHash) push(align(0), columns('Hash', entryHash.slice(0, 16), width, cp));
+  const qrData = r.fiscalQr ?? r.fiscal?.qr_data ?? (docNum && entryHash ? `${docNum}|${entryHash.slice(0, 16)}` : '');
+  if (qrData) push(align(1), ...Array.from(escposQr(qrData)));
+  if (store.footer) push(align(1), text('', cp), ...wrapped(store.footer, width, cp));
+  const feedCount = Math.max(0, Math.min(12, opts?.feedLines ?? 3));
+  push(align(1), feed(feedCount), buildCut(opts?.cutter));
   return out;
 }
 
-// -- WebUSB transport --
+export const buildEscPos = escposReceipt;
+
+// -- Transport wiring (delegates to PrintTransport registry while preserving existing exports) --
+
+export const printerError = computed<PrinterError | null>(() => activeTransport().status().error);
 
 export const printer = {
-  connected: signal(false),
-  name: signal<string | null>(null),
+  connected: computed(() => activeTransport().status().connected),
+  name: computed(() => activeTransport().status().name),
 };
 
-let device: USBDevice | null = null;
-let endpoint: USBEndpoint | null = null;
-let interfaceNumber = -1;
-let alternateSetting = 0;
-
-function resetTransport(clearDevice = true) {
-  if (clearDevice) device = null;
-  endpoint = null;
-  interfaceNumber = -1;
-  alternateSetting = 0;
-  printer.connected.value = false;
-  printer.name.value = null;
+export async function connectPrinter(config?: Record<string, unknown>): Promise<boolean> {
+  return await activeTransport().connect(config);
 }
 
-/**
- * Ask the user to pick the printer (a browser gesture is required for WebUSB
- * the first time; "always allow" in Chrome's picker covers later sessions,
- * but reconnecting on boot still needs one tap on the pill, so it is shown).
- */
-export async function connectPrinter(): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !navigator.usb) return false;
-  let picked: USBDevice | null = null;
-  try {
-    picked = await navigator.usb.requestDevice({ filters: [{ classCode: 7 }] }); // 7 = printer class
-  } catch {
-    // Fallback picker when class-7 yields nothing (e.g. vendor-specific 0xFF printers).
-    try {
-      picked = await navigator.usb.requestDevice({ filters: [] });
-    } catch {
-      return false; // the user closed the picker
-    }
+export async function resumePrinter(): Promise<boolean> {
+  return await activeTransport().resume();
+}
+
+export async function disconnectPrinter(): Promise<void> {
+  await activeTransport().disconnect();
+}
+
+export async function printBytes(bytes: number[] | Uint8Array): Promise<boolean> {
+  return await sendViaActiveTransport(bytes);
+}
+
+/** The one-tap path: receipt to paper using configured render mode, codepage, feed, and cutter. */
+export async function printReceipt(r: ThermalReceipt, store: ThermalStoreInfo, opts?: PrintOptions): Promise<boolean> {
+  const effectiveOpts: PrintOptions = {
+    codepage: opts?.codepage ?? printCodepage.value,
+    cutter: opts?.cutter ?? printCutter.value,
+    feedLines: opts?.feedLines ?? printFeedLines.value,
+    renderMode: opts?.renderMode ?? printRenderMode.value,
+    width: opts?.width ?? store.width,
+    rtl: opts?.rtl ?? !!boot.value?.rtl,
+  };
+  if (effectiveOpts.renderMode === 'raster') {
+    const raster = await rasterizeReceipt(r, store, effectiveOpts).catch(() => []);
+    if (raster.length) return await printBytes(raster);
   }
-  resetTransport(false);
-  device = picked;
-  return await openDevice();
+  return await printBytes(escposReceipt(r, store, effectiveOpts));
 }
 
-async function openDevice(): Promise<boolean> {
-  if (!device) return false;
-  endpoint = null;
-  interfaceNumber = -1;
-  alternateSetting = 0;
-  try {
-    await device.open();
-    if (device.configuration === null) await device.selectConfiguration(1);
-    const ifaceNum = findInterface(device);
-    await device.claimInterface(ifaceNum);
-    if (alternateSetting > 0 && device.selectAlternateInterface) {
-      await device.selectAlternateInterface(ifaceNum, alternateSetting);
-    }
-    printer.connected.value = true;
-    printer.name.value = device.productName || 'USB printer';
-    return true;
-  } catch {
-    resetTransport(true);
-    return false;
-  }
+export async function kick(pin?: DrawerPin): Promise<boolean> {
+  const bytes = buildDrawerKick(pin ?? printDrawerPin.value);
+  if (!bytes.length) return false;
+  return await printBytes(bytes);
 }
 
-function findInterface(d: USBDevice): number {
-  const ifaces = d.configuration?.interfaces ?? [];
-  // Prefer printer-class (7) interfaces with a bulk OUT endpoint, then any bulk OUT interface across alternates.
-  for (const preferredClass of [7, null] as const) {
-    for (const iface of ifaces) {
-      for (const alt of iface.alternates) {
-        if (preferredClass !== null && alt.interfaceClass !== preferredClass) continue;
-        const ep = alt.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk');
-        if (ep) {
-          endpoint = ep;
-          interfaceNumber = iface.interfaceNumber;
-          alternateSetting = alt.alternateSetting ?? 0;
-          return interfaceNumber;
-        }
-      }
-    }
-  }
-  // Some cheap printers expose a vendor-specific interface instead of class 7.
-  return ifaces[0]?.interfaceNumber ?? 0;
-}
-
-if (typeof navigator !== 'undefined') {
-  navigator.usb?.addEventListener?.('connect', async (e) => {
-    if (!device && (e as USBConnectionEvent).device.configuration?.interfaces?.some((i) => i.alternates.some((a) => a.interfaceClass === 7))) {
-      device = (e as USBConnectionEvent).device;
-      await openDevice();
-    }
-  });
-  navigator.usb?.addEventListener?.('disconnect', (e) => {
-    if (device && (e as USBConnectionEvent).device === device) {
-      resetTransport(true);
-    }
-  });
-}
-
-/** Reconnect a previously paired printer on boot, without a picker. */
-export async function resumePrinter(): Promise<void> {
-  if (typeof navigator === 'undefined' || !navigator.usb) return;
-  try {
-    const devices = await navigator.usb.getDevices();
-    const prior = devices[0];
-    if (prior) {
-      device = prior;
-      await openDevice();
-    }
-  } catch {
-    // WebUSB refused (permissions): the Settings button still works.
-  }
-}
-
-export async function printBytes(bytes: number[]): Promise<boolean> {
-  if (!device || !printer.connected.value) return false;
-  try {
-    const data = new Uint8Array(bytes);
-    if (device.opened === false && !(await openDevice())) return false;
-    // Send in 4KB chunks: some printers' buffers choke on larger transfers.
-    for (let i = 0; i < data.length; i += 4096) {
-      await device.transferOut(endpoint?.endpointNumber ?? 1, data.slice(i, i + 4096));
-    }
-    return true;
-  } catch {
-    printer.connected.value = false;
-    return false;
-  }
-}
-
-/** The one-tap path: receipt to paper, then the drawer if asked. */
-export async function printReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string; width?: '80' | '58' | 'a4' }): Promise<boolean> {
-  return await printBytes(escposReceipt(r, store));
-}
-
-export async function kick(): Promise<boolean> {
-  return await printBytes(kickDrawer());
-}
+export { webUsbTransport };

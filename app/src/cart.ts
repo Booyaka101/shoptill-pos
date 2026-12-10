@@ -1,5 +1,18 @@
 import { calculate, distributeDiscount, phpRound, type TaxConfig, type Totals } from './totals';
-import type { Customer, Product, ShipTo } from './api';
+import { applyCashRounding, type CashRoundingMode } from './money';
+import type { Customer, Payment, Product, ShipTo } from './api';
+
+export interface TaxExempt {
+  exempt: boolean;
+  reason?: string;
+  certificate?: string;
+}
+
+export interface CartRecovery {
+  replacingClientId?: string;
+  tip?: number;
+  payments?: Payment[];
+}
 
 export interface CartLine {
   key: string;
@@ -18,6 +31,8 @@ export interface CartLine {
   /** Manual discount for the whole line. */
   discount: number;
   meta: string;
+  /** Raw scale-priced barcode when scanned from a variable-price label. */
+  scanCode?: string;
 }
 
 export interface Cart {
@@ -33,6 +48,10 @@ export interface Cart {
   notePrivate?: boolean;
   /** Paid for now and handed over later. A delivery can carry a charge, in shop price terms. */
   fulfil?: { how: 'collect' } | { how: 'deliver'; to: ShipTo; charge?: number };
+  /** Per-sale or customer tax exemption (is_vat_exempt). */
+  taxExempt?: TaxExempt;
+  /** Preserved metadata when editing a failed/pending queued sale back into the cart. */
+  recovery?: CartRecovery;
 }
 
 export const emptyCart = (): Cart => ({
@@ -107,7 +126,12 @@ export function totals(cart: Cart, tax: TaxConfig): Totals {
     })),
     tax,
     charge,
+    !!cart.taxExempt?.exempt,
   );
+}
+
+export function cashRoundedTotal(total: number, cashRounding: 'none' | '5c' | undefined, mode: CashRoundingMode = 'half_up') {
+  return applyCashRounding(total, cashRounding, mode);
 }
 
 /** Cart lines in the shape POST /orders and /orders/preview take. */
@@ -125,9 +149,10 @@ export function wireLines(cart: Cart, decimals: number) {
           tax_class: l.taxClass,
           taxable: l.taxable,
           ...(l.cost !== undefined ? { cost: l.cost } : {}),
+          ...(l.scanCode ? { scan_code: l.scanCode } : {}),
           ...(l.listPrice !== null && l.price !== l.listPrice ? { price_changed: true } : {}),
         }
-      : { name: l.name, qty: l.qty, price: l.price, tax_class: l.taxClass };
+      : { name: l.name, qty: l.qty, price: l.price, tax_class: l.taxClass, ...(l.taxable === false ? { taxable: false } : {}) };
     return discounts[i] > 0 ? { ...base, discount: discounts[i] } : base;
   });
 }
@@ -137,6 +162,7 @@ export function couponKey(cart: Cart) {
   return JSON.stringify([
     cart.coupons,
     cart.customer?.id ?? 0,
+    !!cart.taxExempt?.exempt,
     cart.lines.map((l) => [l.productId, l.name, l.qty, l.price, l.taxClass]),
   ]);
 }

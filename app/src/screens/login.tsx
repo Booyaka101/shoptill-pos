@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { config } from '../api';
 import { getKv, setKv } from '../db';
+import { t } from '../i18n';
 import { signIn } from '../sync';
 import { Spinner } from '../ui';
 
@@ -40,13 +41,13 @@ export function Login() {
     <main class="login">
       <form onSubmit={submit}>
         <h1>{config.shopName}</h1>
-        <p class="muted">Sign in with your shop account.</p>
+        <p class="muted">{t('Sign in with your shop account.')}</p>
         <label>
-          Username or email
+          {t('Username or email')}
           <input value={username} onInput={(e) => { usernameEdited.current = true; setUsername(e.currentTarget.value); }} autocomplete="username" autofocus required />
         </label>
         <div class="field">
-          <label for="login-password">Password</label>
+          <label for="login-password">{t('Password')}</label>
           <div class="password-field">
             <input
               id="login-password"
@@ -59,16 +60,16 @@ export function Login() {
             <button
               type="button"
               onClick={() => setShowPassword((v) => !v)}
-              aria-label={showPassword ? 'Hide characters' : 'Show characters'}
+              aria-label={showPassword ? t('Hide characters') : t('Show characters')}
               aria-pressed={showPassword}
             >
-              {showPassword ? 'Hide' : 'Show'}
+              {showPassword ? t('Hide') : t('Show')}
             </button>
           </div>
         </div>
         {error && <p class="error" role="alert">{error}</p>}
         <button class="primary big" disabled={busy}>
-          {busy ? <Spinner /> : 'Sign in'}
+          {busy ? <Spinner /> : t('Sign in')}
         </button>
       </form>
     </main>

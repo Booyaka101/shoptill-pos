@@ -60,7 +60,7 @@ function bootSw(scope: string, fetchImpl: (req: string | { url: string }) => Pro
   const context = vm.createContext({
     self: selfObj,
     caches: storage.caches,
-    fetch: (req: string | { url: string }) => fetchImpl(req),
+    fetch: (req: string | { url: string }, init?: unknown) => (fetchImpl as (r: unknown, i?: unknown) => Promise<Response>)(req, init),
     URL,
     Response,
     Promise,
@@ -150,5 +150,36 @@ describe('service worker', () => {
     expect(await plainSw.runFetch('https://shop.example/', { mode: 'navigate' })).toBeNull();
     const plainTill = await plainSw.runFetch('https://shop.example/?shoptill_app=index', { mode: 'navigate' });
     expect(await plainTill?.text()).toContain('window.SHOPTILL=');
+  });
+
+  it('enforces same-origin on static shell requests, ignores opaqueredirect, and uses no-store for shell assets', async () => {
+    const scope = 'https://shop.example/pos/';
+    const html = `<html><head><script type="module" src="https://shop.example/wp-content/plugins/shoptill/app/assets/index-new.js"></script><script id="shoptill-config" type="application/json">{}</script></head></html>`;
+    const fetchCalls: { url: string; cache?: string }[] = [];
+    let navMode: 'ok' | 'redirect' = 'ok';
+
+    const fetchMock = vi.fn(async (req: string | { url: string; cache?: string }, init?: { cache?: string }) => {
+      const url = typeof req === 'string' ? req : req.url;
+      fetchCalls.push({ url, cache: init?.cache ?? (typeof req === 'object' ? req.cache : undefined) });
+      if (url === scope && navMode === 'redirect') {
+        return { ok: false, status: 302, type: 'opaqueredirect', clone: () => ({ text: async () => '' }) } as unknown as Response;
+      }
+      if (url === scope) return new Response(html, { status: 200 });
+      return new Response(`body:${url}`, { status: 200 });
+    });
+
+    const sw = bootSw(scope, fetchMock as (req: string | { url: string }) => Promise<Response>);
+    await sw.runInstall();
+    // Bundles are fetched with cache: 'no-store'.
+    expect(fetchCalls.some((c) => c.url.includes('index-new.js') && c.cache === 'no-store')).toBe(true);
+
+    // Cross-origin static script/style/asset requests are NOT intercepted by SHELL.
+    expect(await sw.runFetch('https://cdn.other.example/wp-content/plugins/shoptill/app/assets/evil.js', { destination: 'script' })).toBeNull();
+
+    // Opaque redirect during navigation falls back to cached shell instead of returning the redirect.
+    navMode = 'redirect';
+    const navRes = await sw.runFetch('https://shop.example/pos/', { mode: 'navigate' });
+    expect(navRes?.ok).toBe(true);
+    expect(await navRes?.text()).toContain('shoptill-config');
   });
 });

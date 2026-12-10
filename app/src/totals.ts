@@ -2,6 +2,7 @@
 // till can show the exact total offline. The server recalculates and its answer is authoritative.
 
 import type { OrderItem } from './api';
+import type { TaxBreakdownRow } from './fiscal/types';
 
 export interface TaxRate {
   id: number;
@@ -19,6 +20,17 @@ export interface TaxConfig {
   price_decimals: number;
   classes: Record<string, string>;
   rates: Record<string, TaxRate[]>;
+  shipping_tax_class?: string;
+  shipping_rates?: Record<string, TaxRate[]>;
+}
+
+export interface TaxBreakdownItem {
+  id: number;
+  label: string;
+  rate: number;
+  net: number;
+  tax: number;
+  gross: number;
 }
 
 export interface TotalsLine {
@@ -48,6 +60,7 @@ export interface Totals {
   subtotal: number;
   discount: number;
   taxLines: { id: number; label: string; amount: number }[];
+  taxBreakdown: TaxBreakdownItem[];
   tax: number;
   total: number;
   /** Subtotal and discount in shop price terms, for display. */
@@ -130,22 +143,37 @@ function calcExclusive(price: number, rates: TaxRate[], precision: number): Reco
   return taxes;
 }
 
-export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 0): Totals {
+function resolveShippingTaxClass(lines: TotalsLine[], cfg: TaxConfig): string {
+  const cls = cfg.shipping_tax_class ?? '';
+  if (cls !== 'inherit') return cls;
+  const taxableClasses = new Set(lines.filter((l) => l.taxable).map((l) => l.taxClass));
+  if (!taxableClasses.size) return '';
+  const rateMap = cfg.shipping_rates ?? cfg.rates;
+  const order = ['', ...Object.keys(cfg.classes).filter((k) => k !== ''), ...taxableClasses];
+  for (const slug of order) {
+    if (taxableClasses.has(slug) && (rateMap[slug]?.length ?? 0) > 0) return slug;
+  }
+  return taxableClasses.has('') ? '' : [...taxableClasses][0];
+}
+
+export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 0, exempt = false): Totals {
   const dp = cfg.price_decimals;
   const prec = cfg.rounding_precision;
   const inclusive = cfg.enabled && cfg.prices_include_tax;
   const roundItem = (v: number) => (cfg.round_at_subtotal ? v : phpRound(v, dp));
   const roundTax = (v: number) => (cfg.round_at_subtotal ? v : phpRound(v, dp, cfg.rounding_mode));
 
-  const rateLabels = new Map<number, string>();
+  const rateMeta = new Map<number, { label: string; rate: number }>();
   const cartTaxes = new Map<number, number>();
+  const cartNets = new Map<number, number>();
 
   const results = lines.map((line): LineResult => {
-    const taxable = cfg.enabled && line.taxable;
-    const rates = taxable ? (cfg.rates[line.taxClass] ?? []) : [];
-    rates.forEach((r) => rateLabels.set(r.id, r.label));
+    const baseTaxable = cfg.enabled && line.taxable;
+    const taxable = baseTaxable && !exempt;
+    const rates = baseTaxable ? (cfg.rates[line.taxClass] ?? []) : [];
+    if (taxable) rates.forEach((r) => rateMeta.set(r.id, { label: r.label, rate: r.rate }));
     const exclude = (amount: number) =>
-      inclusive && taxable ? amount - sum(Object.values(calcInclusive(amount, rates, prec))) : amount;
+      inclusive && baseTaxable ? amount - sum(Object.values(calcInclusive(amount, rates, prec))) : amount;
 
     // The server splits a tax-inclusive line again from its price with tax (Orders::keep_shelf_prices).
     const fromGross = (ex: number, taxes: Record<number, number>): [number, Record<number, number>] => {
@@ -166,8 +194,10 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
       [subtotalEx, subtotalTaxes] = fromGross(subtotalEx, subtotalTaxes);
       [totalEx, taxes] = fromGross(totalEx, taxes);
     }
-    for (const [id, amount] of Object.entries(taxes)) {
-      cartTaxes.set(Number(id), (cartTaxes.get(Number(id)) ?? 0) + roundTax(amount));
+    for (const [idStr, amount] of Object.entries(taxes)) {
+      const id = Number(idStr);
+      cartTaxes.set(id, (cartTaxes.get(id) ?? 0) + roundTax(amount));
+      cartNets.set(id, (cartNets.get(id) ?? 0) + roundItem(totalEx));
     }
 
     const lineTax = sum(Object.values(taxes).map(roundTax));
@@ -176,38 +206,66 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
       subtotalEx,
       totalEx,
       taxes,
-      display: phpRound(inclusive ? roundItem(totalEx) + lineTax : totalEx, dp),
-      displaySubtotal: phpRound(inclusive ? roundItem(subtotalEx) + lineSubtotalTax : linePrice, dp),
+      display: phpRound(inclusive && taxable ? roundItem(totalEx) + lineTax : totalEx, dp),
+      displaySubtotal: phpRound(inclusive && taxable ? roundItem(subtotalEx) + lineSubtotalTax : inclusive && baseTaxable ? roundItem(subtotalEx) : linePrice, dp),
     };
   });
 
   const subtotal = sum(results.map((r) => roundItem(r.subtotalEx)));
   const lineTotalEx = sum(results.map((r) => roundItem(r.totalEx)));
   let cartTotal = lineTotalEx;
-  // A delivery charge is taxed at the standard rate like the rest of the sale, the way the server
-  // splits it again (Orders::keep_delivery_price): the charge, in shop price terms, is what is charged.
+  // A delivery charge is taxed using WooCommerce's shipping_tax_class and shipping_rates (falling back to standard rates).
   let shipping: Totals['shipping'] = null;
   if (deliveryCharge > 0) {
     let ex = deliveryCharge;
     let tax = 0;
     if (cfg.enabled) {
-      const rates = cfg.rates[''] ?? [];
-      rates.forEach((r) => rateLabels.set(r.id, r.label));
-      const taxes = inclusive ? calcInclusive(deliveryCharge, rates, prec) : calcExclusive(deliveryCharge, rates, prec);
-      for (const id in taxes) {
-        const amount = roundTax(taxes[id]);
-        taxes[id] = amount;
-        tax += amount;
-        cartTaxes.set(Number(id), (cartTaxes.get(Number(id)) ?? 0) + amount);
+      const shipClass = resolveShippingTaxClass(lines, cfg);
+      const rates = cfg.shipping_rates ? (cfg.shipping_rates[shipClass] ?? []) : (cfg.rates[shipClass] ?? []);
+      if (exempt) {
+        if (inclusive) {
+          ex = deliveryCharge - sum(Object.values(calcInclusive(deliveryCharge, rates, prec)));
+          if (!cfg.round_at_subtotal) ex = phpRound(ex, dp);
+        }
+        shipping = { display: phpRound(ex, dp), tax: 0 };
+      } else {
+        rates.forEach((r) => rateMeta.set(r.id, { label: r.label, rate: r.rate }));
+        const taxes = inclusive ? calcInclusive(deliveryCharge, rates, prec) : calcExclusive(deliveryCharge, rates, prec);
+        for (const idStr in taxes) {
+          const id = Number(idStr);
+          const amount = roundTax(taxes[idStr]);
+          taxes[idStr] = amount;
+          tax += amount;
+          cartTaxes.set(id, (cartTaxes.get(id) ?? 0) + amount);
+        }
+        if (inclusive) ex = cfg.round_at_subtotal ? deliveryCharge - tax : phpRound(deliveryCharge - tax, dp);
+        for (const idStr in taxes) {
+          const id = Number(idStr);
+          cartNets.set(id, (cartNets.get(id) ?? 0) + ex);
+        }
+        shipping = { display: deliveryCharge, tax: phpRound(tax, dp, cfg.rounding_mode) };
       }
-      if (inclusive) ex = phpRound(deliveryCharge - tax, dp);
+    } else {
+      shipping = { display: deliveryCharge, tax: 0 };
     }
-    shipping = { display: deliveryCharge, tax };
     cartTotal += ex;
   }
-  const taxLines = [...cartTaxes.entries()]
-    .map(([id, amount]) => ({ id, label: rateLabels.get(id) ?? '', amount: phpRound(amount, dp, cfg.rounding_mode) }))
-    .filter((t) => t.amount !== 0);
+  const taxBreakdown: TaxBreakdownItem[] = [...cartTaxes.entries()]
+    .map(([id, rawAmount]) => {
+      const meta = rateMeta.get(id);
+      const tax = phpRound(rawAmount, dp, cfg.rounding_mode);
+      const net = phpRound(cartNets.get(id) ?? 0, dp, cfg.rounding_mode);
+      return {
+        id,
+        label: meta?.label ?? '',
+        rate: meta?.rate ?? 0,
+        net,
+        tax,
+        gross: phpRound(net + tax, dp, cfg.rounding_mode),
+      };
+    })
+    .filter((t) => t.tax !== 0 || t.rate === 0);
+  const taxLines = taxBreakdown.map(({ id, label, tax }) => ({ id, label, amount: tax }));
   const cartTax = sum([...cartTaxes.values()]);
   const roundedTax = phpRound(cartTax, dp, cfg.rounding_mode);
   const total = phpRound(cartTotal + cartTax, dp, cfg.rounding_mode);
@@ -219,6 +277,7 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
     subtotal: phpRound(subtotal, dp),
     discount: phpRound(subtotal - lineTotalEx, dp),
     taxLines,
+    taxBreakdown,
     tax: roundedTax,
     total,
     displaySubtotal,
@@ -248,4 +307,53 @@ export function distributeDiscount(amounts: number[], discount: number, decimals
     }
   }
   return shares.map((s) => s / factor);
+}
+
+/** Builds per-rate VAT/GST breakdown rows from receipt/order lines and tax totals. */
+export function buildTaxBreakdown(
+  lines: { total: number; total_tax?: number; tax_rate_id?: number; tax_label?: string; tax_rate?: number }[],
+  taxes: { rate_id?: number; id?: number; label: string; amount: number; rate?: number; net?: number; gross?: number }[],
+  pricesIncludeTax: boolean,
+  dp = 2,
+): TaxBreakdownRow[] {
+  if (!taxes.length) return [];
+  if (taxes.every((t) => t.net !== undefined && t.gross !== undefined)) {
+    return taxes.map((t) => ({
+      rate_id: t.rate_id ?? t.id ?? 0,
+      label: t.label,
+      rate: t.rate ?? 0,
+      net: phpRound(t.net!, dp),
+      tax: phpRound(t.amount, dp),
+      gross: phpRound(t.gross!, dp),
+    }));
+  }
+  const lineSum = sum(lines.map((l) => l.total));
+  if (taxes.length === 1) {
+    const t = taxes[0];
+    const tax = phpRound(t.amount, dp);
+    const gross = pricesIncludeTax ? phpRound(lineSum, dp) : phpRound(lineSum + tax, dp);
+    const net = pricesIncludeTax ? phpRound(gross - tax, dp) : phpRound(lineSum, dp);
+    const rate = t.rate ?? (net > 0 ? phpRound((tax / net) * 100, 2) : 0);
+    return [{ rate_id: t.rate_id ?? t.id ?? 0, label: t.label, rate, net, tax, gross }];
+  }
+  const totalTax = sum(taxes.map((t) => t.amount));
+  const totalNet = pricesIncludeTax ? lineSum - totalTax : lineSum;
+  return taxes.map((t) => {
+    const tax = phpRound(t.amount, dp);
+    const net =
+      t.rate && t.rate > 0
+        ? phpRound(tax / (t.rate / 100), dp)
+        : totalTax > 0
+          ? phpRound(totalNet * (t.amount / totalTax), dp)
+          : 0;
+    const rate = t.rate ?? (net > 0 ? phpRound((tax / net) * 100, 2) : 0);
+    return {
+      rate_id: t.rate_id ?? t.id ?? 0,
+      label: t.label,
+      rate,
+      net,
+      tax,
+      gross: phpRound(net + tax, dp),
+    };
+  });
 }

@@ -1169,7 +1169,7 @@ test('staff see where a web order goes and mark it done', async ({ page }) => {
   ).toString();
   await signIn(page, 'admin', 'admin');
   const toPack = page.getByRole('button', { name: /orders? to pack/ });
-  await expect(toPack).toHaveText(/^\d+$/);
+  await expect(toPack).toHaveText(/^\d+$/, { timeout: 15_000 });
   const waiting = Number(await toPack.innerText());
   await toPack.click();
   await expect(page.getByLabel('Source')).toHaveValue('web');
@@ -1318,8 +1318,11 @@ test('a sale to collect waits under Orders with its staff note until the cashier
   // The count of sales to collect as it stands once this one is in.
   const counted = page
     .waitForResponse((r) => r.request().method() === 'POST' && /[/]orders($|[?&])/.test(r.url()))
-    .then(() => page.waitForResponse((r) => r.url().includes('source=later')))
-    .then(async (r) => (await r.json()).total as number);
+    .then(() => page.waitForResponse((r) => r.url().includes('/orders/pack-counts')))
+    .then(async (r) => {
+      const body = (await r.json()) as { web: number; later: number };
+      return body.web + body.later;
+    });
   await modal(page).locator('.quick button').last().click();
   const done = modal(page);
   await expect(done.locator('.receipt')).toContainText('To collect');
@@ -1470,5 +1473,80 @@ test('staff set a cost from the till and see the profit, cashiers do not', async
     expect(after.totals.cost).toBeGreaterThanOrEqual(costBefore + 9.4 - 0.005);
   } finally {
     wp('eval', `delete_post_meta(${id}, '_alg_wc_cog_cost');`);
+  }
+});
+
+test('parks a sale, renames its label, syncs it across tabs, and deletes it cleanly', async ({ page, context }) => {
+  await signIn(page, 'cashier', 'cashier-pass');
+  const secondTab = await context.newPage();
+  try {
+    await tile(page, 'Butter croissant').click();
+    await cart(page).getByRole('button', { name: 'Park', exact: true }).click();
+    await expect(cart(page).getByRole('button', { name: /^Parked \(1\)/ })).toBeVisible();
+
+    await cart(page).getByRole('button', { name: /^Parked \(1\)/ }).click();
+    await modal(page).getByRole('button', { name: 'Rename parked sale' }).first().click();
+    await modal(page).getByLabel('Parked label').fill('Table 4 VIP');
+    await modal(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(modal(page)).toContainText('Table 4 VIP');
+
+    // A second tab signed into the same till sees the renamed parked sale live.
+    await secondTab.goto('/pos/');
+    await expect(tile(secondTab, 'Butter croissant')).toBeVisible({ timeout: 15_000 });
+    await cart(secondTab).getByRole('button', { name: /^Parked \(1\)/ }).click();
+    await expect(modal(secondTab)).toContainText('Table 4 VIP');
+    await modal(secondTab).getByRole('button', { name: 'Delete parked sale' }).first().click();
+    await modal(secondTab).getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(modal(secondTab)).toContainText('Nothing parked.');
+  } finally {
+    await secondTab.close();
+  }
+});
+
+test('opens, moves cash, and closes a register shift, and switches cashier by PIN', async ({ page }) => {
+  await signIn(page, 'cashier', 'cashier-pass');
+  try {
+    // Configure a 4-digit PIN for cashier on the Settings screen.
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByLabel('Cashier PIN').fill('4321');
+    await page.getByRole('button', { name: 'Set cashier PIN' }).click();
+    await expect(page.locator('main.settings')).toContainText(/PIN/i, { timeout: 10_000 });
+
+    // Switch account to admin so we can verify PIN handoff back to cashier and manage shifts.
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await signIn(page, 'admin', 'admin');
+    const switchBtn = page.locator('button[title="Switch cashier (PIN)"]');
+    const adminLabel = (await switchBtn.innerText()).trim();
+
+    await switchBtn.click();
+    const pinModal = modal(page);
+    await expect(pinModal).toContainText('Switch cashier');
+    for (const d of ['4', '3', '2', '1']) {
+      await pinModal.locator('.keypad button', { hasText: d }).first().click();
+    }
+    await pinModal.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await expect(page.locator('.modal')).toHaveCount(0, { timeout: 15_000 });
+    await expect(switchBtn).not.toHaveText(adminLabel, { timeout: 10_000 });
+
+    // Open a register shift, record a cash-in move, and close with zero variance.
+    await page.getByRole('button', { name: 'Reports', exact: true }).click();
+    await expect(page.locator('.shift-bar')).toBeVisible({ timeout: 15_000 });
+    await page.getByLabel('Starting till float').fill('100');
+    await page.getByRole('button', { name: 'Open shift' }).click();
+    await expect(page.locator('.shift-bar')).toContainText(/Shift #\d+ open/, { timeout: 15_000 });
+
+    await page.getByLabel('Shift cash direction').selectOption('in');
+    await page.getByLabel('Movement amount').fill('25');
+    await page.getByLabel('Shift cash note').fill('Change bank');
+    await page.getByRole('button', { name: 'Record shift move' }).click();
+    await expect(page.locator('.shift-bar')).toContainText('Paid in $25.00', { timeout: 15_000 });
+
+    await page.getByLabel('Shift counted cash').fill('125');
+    await page.getByRole('button', { name: 'Close shift' }).click();
+    await expect(page.locator('.shift-bar')).toContainText(/Shift #\d+ closed/, { timeout: 15_000 });
+    await expect(page.locator('.shift-bar')).toContainText('Expected $125.00');
+    await expect(page.locator('.shift-bar')).toContainText('Variance $0.00');
+  } finally {
+    wp('eval', "$u = get_user_by('login', 'cashier'); if ($u) { delete_user_meta($u->ID, '_shoptill_pin_hash'); } global $wpdb; $t = $wpdb->prefix . 'shoptill_shifts'; if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)) === $t) { $wpdb->query($wpdb->prepare(\"UPDATE {$t} SET status = 'closed', closed_at = %d WHERE register_id = %s AND status = 'open'\", time(), 'main')); }");
   }
 });

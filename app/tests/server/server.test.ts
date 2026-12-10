@@ -2,6 +2,7 @@
 // till that was offline, idempotency, pay later and what a till token can reach.
 // SHOPTILL_URL=http://localhost:8088 SHOPTILL_TOKEN=<cashier token> SHOPTILL_ADMIN_TOKEN=<admin token> npx vitest run tests/server
 import { describe, expect, it } from 'vitest';
+import { calculate, type TaxConfig } from '../../src/totals';
 import { editProduct, wp } from '../wp';
 
 const url = process.env.SHOPTILL_URL;
@@ -915,7 +916,7 @@ describe.skipIf(!url || !token)('sales API', () => {
       `add_filter('query', function ($sql) {
         static $done = false;
         global $wpdb;
-        if ($done || !preg_match('/GET_LOCK\\(.*(shoptill_closes_[0-9-]+)/', $sql, $m)) return $sql;
+        if ($done || !preg_match("/INSERT IGNORE INTO.*shoptill_locks.*'(shoptill_closes_[0-9-]+)'/", $sql, $m)) return $sql;
         $done = true;
         $closes = maybe_unserialize($wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $m[1]))) ?: array();
         $closes[] = array('register_id' => 'elsewhere', 'float' => 0, 'counted' => 1, 'expected' => 1, 'difference' => 0, 'cashier' => 0, 'cashier_name' => 'Other till', 'at' => time());
@@ -1782,6 +1783,749 @@ describe.skipIf(!url || !token)('sales API', () => {
       expect((await locked.json()).code).toBe('shoptill_locked');
     } finally {
       wp('eval', `global $wpdb; $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '%transient%shoptill_login_%'"); require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${cashierId}); wp_delete_user(${subId});`);
+    }
+  }, 60_000);
+
+  it('probes auth headers, accepts X-ShopTill-Auth fallback, rotates tokens, and sends no-store headers', async () => {
+    const publicProbe = await fetch(`${url}/wp-json/shoptill/v1/auth/probe`, { headers: { Connection: 'close' } });
+    expect(publicProbe.status).toBe(200);
+    expect(await publicProbe.json()).toMatchObject({
+      ok: true,
+      auth_header: false,
+      fallback_header: false,
+      authenticated: false,
+      app_passwords: true,
+      multisite: false,
+    });
+
+    const stdProbe = await fetch(`${url}/wp-json/shoptill/v1/auth/probe`, {
+      headers: { Authorization: `Basic ${token}`, Connection: 'close' },
+    });
+    expect(stdProbe.status).toBe(200);
+    expect(await stdProbe.json()).toMatchObject({
+      ok: true,
+      auth_header: true,
+      fallback_header: false,
+      authenticated: true,
+    });
+
+    const fallbackProbe = await fetch(`${url}/wp-json/shoptill/v1/auth/probe`, {
+      headers: { 'X-ShopTill-Auth': `Basic ${token}`, Connection: 'close' },
+    });
+    expect(fallbackProbe.status).toBe(200);
+    expect(await fallbackProbe.json()).toMatchObject({
+      ok: true,
+      auth_header: false,
+      fallback_header: true,
+      authenticated: true,
+    });
+
+    const fallbackBoot = await fetch(`${url}/wp-json/shoptill/v1/bootstrap`, {
+      headers: { 'X-ShopTill-Auth': `Basic ${token}`, Connection: 'close' },
+    });
+    expect(fallbackBoot.status).toBe(200);
+    expect(fallbackBoot.headers.get('cache-control')).toContain('no-store');
+    expect(fallbackBoot.headers.get('cache-control')).toContain('private');
+    expect(fallbackBoot.headers.get('cdn-cache-control')).toBe('no-store');
+    expect(fallbackBoot.headers.get('vary')).toContain('Authorization');
+
+    const posPage = await fetch(`${url}/pos/`);
+    expect(posPage.headers.get('cache-control')).toContain('no-store');
+
+    const login = clientId();
+    const uid = wp('user', 'create', login, `${login}@example.com`, '--role=shoptill_cashier', '--user_pass=rotate-pass', '--porcelain').toString().trim();
+    try {
+      const first = await signIn(login, 'rotate-pass');
+      const rotatedRes = await call('auth/rotate', { device: 'rotated-device' }, undefined, first);
+      expect(rotatedRes.status).toBe(200);
+      expect(rotatedRes.json.token).toBeTruthy();
+      expect(rotatedRes.json.token).not.toBe(first);
+      expect(rotatedRes.json.expires_at).toBeGreaterThan(rotatedRes.json.created_at);
+      expect((await call('bootstrap', undefined, undefined, rotatedRes.json.token)).status).toBe(200);
+      expect((await call('bootstrap', undefined, undefined, first)).status).toBe(401);
+    } finally {
+      wp('eval', `require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${uid});`);
+    }
+  }, 60_000);
+
+  it('isolates login lockouts per (IP, account) without blocking other IPs or accounts', async () => {
+    const u1 = clientId();
+    const u2 = clientId();
+    const id1 = wp('user', 'create', u1, `${u1}@example.com`, '--role=shoptill_cashier', '--user_pass=pass-1', '--porcelain').toString().trim();
+    const id2 = wp('user', 'create', u2, `${u2}@example.com`, '--role=shoptill_cashier', '--user_pass=pass-2', '--porcelain').toString().trim();
+    const attemptFrom = (ip: string, username: string, password: string) =>
+      fetch(`${url}/wp-json/shoptill/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Test-Ip': ip, Connection: 'close' },
+        body: JSON.stringify({ username, password, device: 'ip-isolation' }),
+      });
+
+    try {
+      await withPlugin(
+        `add_filter('shoptill_client_ip', function ($ip) { return isset($_SERVER['HTTP_X_TEST_IP']) ? sanitize_text_field($_SERVER['HTTP_X_TEST_IP']) : $ip; });`,
+        async () => {
+          for (let i = 0; i < 10; i++) {
+            expect((await attemptFrom('198.51.100.1', u1, 'wrong')).status).toBe(401);
+          }
+          const lockedSameIp = await attemptFrom('198.51.100.1', u1, 'pass-1');
+          expect(lockedSameIp.status).toBe(429);
+          expect((await lockedSameIp.json()).code).toBe('shoptill_locked');
+
+          // Same username from another store IP still succeeds, and another cashier from the same IP still succeeds.
+          expect((await attemptFrom('198.51.100.2', u1, 'pass-1')).status).toBe(200);
+          expect((await attemptFrom('198.51.100.1', u2, 'pass-2')).status).toBe(200);
+        },
+      );
+    } finally {
+      wp('eval', `global $wpdb; $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '%transient%shoptill_login_%'"); require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${id1}); wp_delete_user(${id2});`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('evaluates permissions against originating cashier_id, blocks spoofing, gates $0 custom items, and authorizes variable-price scale scan_code', async () => {
+    const admin = adminToken!;
+    const cashierId = (await call('bootstrap')).json.user.id as number;
+    const adminId = (await call('bootstrap', undefined, undefined, admin)).json.user.id as number;
+    const createdOrders: number[] = [];
+    const scaleProductId = Number(
+      wp(
+        'eval',
+        `$p = new WC_Product_Simple(); $p->set_name('Scale Cheese'); $p->set_sku('12345'); $p->set_regular_price('10.00'); $p->set_tax_status('none'); $p->update_meta_data('_shoptill_variable_price', 'yes'); echo $p->save();`,
+      ).toString(),
+    );
+
+    try {
+      // Cashiers cannot spoof another cashier_id, whether live or offline.
+      const spoofLive = await sale({ cashier_id: adminId });
+      expect(spoofLive.status).toBe(200);
+      createdOrders.push(spoofLive.json.id);
+      expect(Number(wp('eval', `echo wc_get_order(${spoofLive.json.id})->get_meta('_shoptill_cashier');`).toString())).toBe(cashierId);
+
+      const spoofLate = await sale({ created_at: now() - 3600, offline: true, cashier_id: adminId });
+      expect(spoofLate.status).toBe(200);
+      createdOrders.push(spoofLate.json.id);
+      expect(Number(wp('eval', `echo wc_get_order(${spoofLate.json.id})->get_meta('_shoptill_cashier');`).toString())).toBe(cashierId);
+
+      // Manager syncing Cashier's offline discounted sale cannot escalate Cashier's privilege.
+      const escalated = await call(
+        'orders',
+        {
+          client_id: clientId(),
+          register_id: register,
+          created_at: now() - 3600,
+          offline: true,
+          cashier_id: cashierId,
+          lines: [{ product_id: product.id, qty: 1, price: product.price, discount: 1 }],
+          payments: [{ method: 'cash', amount: total }],
+        },
+        undefined,
+        admin,
+      );
+      expect(escalated.status).toBe(200);
+      createdOrders.push(escalated.json.id);
+      expect(escalated.json.status).toBe('on-hold');
+      expect(wp('eval', `echo wc_get_order(${escalated.json.id})->get_meta('_shoptill_needs_review');`).toString()).toBe('yes');
+      expect(Number(wp('eval', `echo wc_get_order(${escalated.json.id})->get_meta('_shoptill_cashier');`).toString())).toBe(cashierId);
+
+      // Unprivileged cashiers cannot add $0.00 custom items live, and offline $0.00 custom items trigger needs_review.
+      const liveZero = await sale({ lines: [{ name: 'Freebie', qty: 1, price: 0 }], payments: [] });
+      expect(liveZero.status).toBe(422);
+      expect(liveZero.json.code).toBe('shoptill_price');
+
+      const offlineZero = await sale({ offline: true, lines: [{ name: 'Freebie', qty: 1, price: 0 }], payments: [] });
+      expect(offlineZero.status).toBe(200);
+      createdOrders.push(offlineZero.json.id);
+      expect(offlineZero.json.status).toBe('on-hold');
+      expect(wp('eval', `echo wc_get_order(${offlineZero.json.id})->get_meta('_shoptill_needs_review');`).toString()).toBe('yes');
+
+      const adminZero = await call(
+        'orders',
+        { client_id: clientId(), register_id: register, lines: [{ name: 'Freebie', qty: 1, price: 0 }], payments: [] },
+        undefined,
+        admin,
+      );
+      expect(adminZero.status).toBe(200);
+      createdOrders.push(adminZero.json.id);
+
+      // Disabling shoptill_cashier_custom_items blocks all live custom items for cashiers.
+      wp('option', 'update', 'shoptill_cashier_custom_items', 'no');
+      try {
+        expect((await call('bootstrap')).json.caps.custom_items).toBe(false);
+        const deniedCustom = await sale({ lines: [{ name: 'Manual', qty: 1, price: 5 }], payments: [{ method: 'cash', amount: 5 }] });
+        expect(deniedCustom.status).toBe(422);
+        expect(deniedCustom.json.code).toBe('shoptill_custom_item');
+      } finally {
+        wp('option', 'update', 'shoptill_cashier_custom_items', 'yes');
+      }
+
+      // Valid GS1 Mod-10 prefix-29 scan_code allows cashiers to sell variable-price items at embedded price.
+      const scaleOk = await sale({
+        lines: [{ product_id: scaleProductId, qty: 1, price: 7.77, scan_code: '2912345007775' }],
+        payments: [{ method: 'cash', amount: 7.77 }],
+      });
+      expect(scaleOk.status).toBe(200);
+      createdOrders.push(scaleOk.json.id);
+      expect(wp('eval', `$o = wc_get_order(${scaleOk.json.id}); $i = current($o->get_items()); echo $i->get_meta('_shoptill_scale_code');`).toString()).toBe('2912345007775');
+
+      // Tampered price or invalid check digit is rejected with 422 shoptill_price.
+      expect((await sale({ lines: [{ product_id: scaleProductId, qty: 1, price: 0.01, scan_code: '2912345007775' }], payments: [{ method: 'cash', amount: 0.01 }] })).json.code).toBe('shoptill_price');
+      expect((await sale({ lines: [{ product_id: scaleProductId, qty: 1, price: 7.77, scan_code: '2912345007779' }], payments: [{ method: 'cash', amount: 7.77 }] })).json.code).toBe('shoptill_price');
+      expect((await sale({ lines: [{ product_id: product.id, qty: 1, price: 7.77, scan_code: '2912345007775' }], payments: [{ method: 'cash', amount: 7.77 }] })).json.code).toBe('shoptill_price');
+    } finally {
+      wp('eval', `foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); } $p = wc_get_product(${scaleProductId}); if ($p) $p->delete(true);`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('supports customer is_vat_exempt, per-sale tax_exempt gating, and shipping_tax_class delivery parity', async () => {
+    const admin = adminToken!;
+    const createdOrders: number[] = [];
+    const email = `${clientId()}@example.com`;
+    expect((await call('customers', { email, first_name: 'Bad', is_vat_exempt: true })).status).toBe(403);
+    const exemptCustomer = (
+      await call('customers', { email, first_name: 'Hans', last_name: 'B2B', company: 'Acme GmbH', tax_id: 'DE123456789', is_vat_exempt: true }, undefined, admin)
+    ).json;
+    expect(exemptCustomer).toMatchObject({ company: 'Acme GmbH', tax_id: 'DE123456789', is_vat_exempt: true });
+
+    const origShipClass = wp('option', 'get', 'woocommerce_shipping_tax_class').toString().trim();
+    const origInc = wp('option', 'get', 'woocommerce_prices_include_tax').toString().trim();
+    const origSub = wp('option', 'get', 'woocommerce_tax_round_at_subtotal').toString().trim();
+    const to = { first_name: 'Ana', last_name: 'Ruiz', address_1: '9 Rue Neuve', city: 'Lyon', postcode: '69001', country: 'FR' };
+
+    try {
+      // Customer with is_vat_exempt = true pays zero tax automatically.
+      const custDue = await due({ customer_id: exemptCustomer.id });
+      const custOrder = await sale({ customer_id: exemptCustomer.id, payments: [{ method: 'cash', amount: custDue }] });
+      expect(custOrder.status).toBe(200);
+      createdOrders.push(custOrder.json.id);
+      expect(custOrder.json.total_tax).toBe(0);
+      expect(wp('eval', `echo wc_get_order(${custOrder.json.id})->get_meta('is_vat_exempt');`).toString()).toBe('yes');
+
+      // Per-sale tax_exempt requires capability live, triggers needs_review offline for cashiers, and succeeds for staff.
+      const cashierExemptLive = await sale({ tax_exempt: { exempt: true, reason: 'Charity' } });
+      expect(cashierExemptLive.status).toBe(403);
+      expect(cashierExemptLive.json.code).toBe('shoptill_tax_exempt');
+
+      const cashierExemptOffline = await sale({
+        offline: true,
+        tax_exempt: { exempt: true, reason: 'Charity' },
+        payments: [{ method: 'cash', amount: custDue }],
+      });
+      expect(cashierExemptOffline.status).toBe(200);
+      createdOrders.push(cashierExemptOffline.json.id);
+      expect(cashierExemptOffline.json.status).toBe('on-hold');
+      expect(wp('eval', `echo wc_get_order(${cashierExemptOffline.json.id})->get_meta('_shoptill_needs_review');`).toString()).toBe('yes');
+
+      const adminExempt = await call(
+        'orders',
+        {
+          client_id: clientId(),
+          register_id: register,
+          lines: [{ product_id: product.id, qty: 1, price: product.price }],
+          tax_exempt: { exempt: true, reason: 'Resale', certificate: 'CERT-1' },
+          payments: [{ method: 'cash', amount: custDue }],
+        },
+        undefined,
+        admin,
+      );
+      expect(adminExempt.status).toBe(200);
+      createdOrders.push(adminExempt.json.id);
+      expect(adminExempt.json.total_tax).toBe(0);
+      expect(wp('eval', `$o = wc_get_order(${adminExempt.json.id}); echo $o->get_meta('is_vat_exempt') . '|' . $o->get_meta('_shoptill_tax_exempt_reason') . '|' . $o->get_meta('_shoptill_tax_exempt_ref');`).toString()).toBe('yes|Resale|CERT-1');
+
+      // shipping_tax_class = 'zero-rate' charges 0 tax on delivery even when products are taxed.
+      wp('option', 'update', 'woocommerce_shipping_tax_class', 'zero-rate');
+      const zeroShipBoot = (await call('bootstrap')).json;
+      expect(zeroShipBoot.tax.shipping_tax_class).toBe('zero-rate');
+      const zeroShipCalc = calculate(
+        [{ price: product.price, qty: 1, taxable: true, taxClass: '', discount: 0, couponDiscount: 0 }],
+        zeroShipBoot.tax as TaxConfig,
+        5.5,
+      );
+      const zeroShipOrder = await sale({
+        fulfil: 'deliver',
+        ship_to: to,
+        delivery_charge: 5.5,
+        payments: [{ method: 'cash', amount: zeroShipCalc.total }],
+      });
+      expect(zeroShipOrder.status).toBe(200);
+      createdOrders.push(zeroShipOrder.json.id);
+      expect(zeroShipOrder.json.total).toBeCloseTo(zeroShipCalc.total, 2);
+      expect(zeroShipOrder.json.total_tax).toBeCloseTo(zeroShipCalc.tax, 2);
+
+      // Inclusive + round_at_subtotal = yes with delivery 5.50 matches calculate() to the cent.
+      wp('option', 'update', 'woocommerce_shipping_tax_class', '');
+      wp('option', 'update', 'woocommerce_prices_include_tax', 'yes');
+      wp('option', 'update', 'woocommerce_tax_round_at_subtotal', 'yes');
+      const incBoot = (await call('bootstrap')).json;
+      const incCalc = calculate(
+        [{ price: product.price, qty: 1, taxable: true, taxClass: '', discount: 0, couponDiscount: 0 }],
+        incBoot.tax as TaxConfig,
+        5.5,
+      );
+      const incOrder = await sale({
+        fulfil: 'deliver',
+        ship_to: to,
+        delivery_charge: 5.5,
+        payments: [{ method: 'cash', amount: incCalc.total }],
+      });
+      expect(incOrder.status).toBe(200);
+      createdOrders.push(incOrder.json.id);
+      expect(incOrder.json.total).toBeCloseTo(incCalc.total, 2);
+      expect(incOrder.json.total_tax).toBeCloseTo(incCalc.tax, 2);
+    } finally {
+      wp('eval', `update_option('woocommerce_shipping_tax_class', ${JSON.stringify(origShipClass)}); update_option('woocommerce_prices_include_tax', ${JSON.stringify(origInc)}); update_option('woocommerce_tax_round_at_subtotal', ${JSON.stringify(origSub)}); foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); } require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${exemptCustomer.id});`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('serves delta stock and tombstones with ETag 304, quick-creates products, and returns pack-counts', async () => {
+    const admin = adminToken!;
+    const sku = `QC-${clientId()}`;
+    expect((await call('products', { name: 'Cashier Blocked', price: 3.5, sku })).status).toBe(403);
+
+    const baseStockRes = await fetch(`${url}/wp-json/shoptill/v1/stock?since=0`, {
+      headers: { Authorization: `Basic ${admin}`, Connection: 'close' },
+    });
+    expect(baseStockRes.status).toBe(200);
+    const baseEtag = baseStockRes.headers.get('etag');
+    const baseStock = await baseStockRes.json();
+    expect(baseStock.full).toBe(true);
+    expect(baseEtag).toBeTruthy();
+
+    const notModifiedStock = await fetch(`${url}/wp-json/shoptill/v1/stock?since=0`, {
+      headers: { Authorization: `Basic ${admin}`, 'If-None-Match': baseEtag!, Connection: 'close' },
+    });
+    expect(notModifiedStock.status).toBe(304);
+
+    const baseTomb = (await call('catalog/tombstones?since=0', undefined, undefined, admin)).json;
+    const created = await call('products', { name: 'Quick Muffin', price: 4.5, sku, manage_stock: true, stock_quantity: 5 }, undefined, admin);
+    expect(created.status).toBe(201);
+    const pid = created.json.id as number;
+
+    try {
+      const updated = await call(`products/${pid}`, { stock: 9 }, undefined, admin);
+      expect(updated.status).toBe(200);
+      const delta = (await call(`stock?since=${baseStock.seq}`, undefined, undefined, admin)).json;
+      expect(delta.full).toBe(false);
+      expect(delta.items[String(pid)]).toMatchObject({ stock_quantity: 9 });
+
+      wp('eval', `wp_trash_post(${pid});`);
+      const tombRes = await fetch(`${url}/wp-json/shoptill/v1/catalog/tombstones?since=${baseTomb.seq}`, {
+        headers: { Authorization: `Basic ${admin}`, Connection: 'close' },
+      });
+      expect(tombRes.status).toBe(200);
+      const tombEtag = tombRes.headers.get('etag');
+      const tombJson = await tombRes.json();
+      expect(tombJson.ids).toContain(pid);
+
+      const tomb304 = await fetch(`${url}/wp-json/shoptill/v1/catalog/tombstones?since=${baseTomb.seq}`, {
+        headers: { Authorization: `Basic ${admin}`, 'If-None-Match': tombEtag!, Connection: 'close' },
+      });
+      expect(tomb304.status).toBe(304);
+
+      const cashierCounts = (await call('orders/pack-counts')).json;
+      const adminCounts = (await call('orders/pack-counts', undefined, undefined, admin)).json;
+      expect(cashierCounts.web).toBe(0);
+      expect(typeof cashierCounts.later).toBe('number');
+      expect(typeof adminCounts.web).toBe('number');
+    } finally {
+      wp('eval', `$p = wc_get_product(${pid}); if ($p) $p->delete(true);`);
+    }
+  }, 60_000);
+
+  it('tracks shift open, idempotent cash-moves, overnight close variance, and report by_tax breakdown', async () => {
+    // Ensure clean register state before opening a shift.
+    const existing = (await call(`shifts/current?register_id=${register}`)).json.shift;
+    if (existing?.id) {
+      await call(`shifts/${existing.id}/close`, { counted_cash: existing.opening_float });
+    }
+    const opened = await call('shifts/open', { register_id: register, opening_float: 50 });
+    expect(opened.status).toBe(201);
+    const shiftId = opened.json.shift.id as number;
+    const createdOrders: number[] = [];
+
+    try {
+      expect((await call('shifts/open', { register_id: register, opening_float: 10 })).status).toBe(409);
+
+      // Backdate shift opened_at by 1 day to test overnight window expected_cash calculation.
+      wp('eval', `global $wpdb; $wpdb->update($wpdb->prefix . 'shoptill_shifts', array('opened_at' => time() - 86400), array('id' => ${shiftId}));`);
+
+      const moveKey = `mv-${clientId()}`;
+      const move1 = await call(`shifts/${shiftId}/cash-move`, { type: 'in', amount: 25, note: 'Extra change', client_id: moveKey });
+      expect(move1.status).toBe(200);
+      const move2 = await call(`shifts/${shiftId}/cash-move`, { type: 'in', amount: 25, note: 'Extra change', client_id: moveKey });
+      expect(move2.status).toBe(200);
+      expect(move2.json.shift.paid_in).toBe(25);
+      expect(move2.json.movement.id).toBe(move1.json.movement.id);
+
+      const cashSale = await sale({});
+      expect(cashSale.status).toBe(200);
+      createdOrders.push(cashSale.json.id);
+
+      const currentBefore = (await call(`shifts/current?register_id=${register}`)).json.shift;
+      expect(currentBefore.expected_cash).toBeNull();
+
+      const expectedApprox = round2(50 + 25 + total);
+      const closed = await call(`shifts/${shiftId}/close`, { counted_cash: round2(expectedApprox + 1), blind: true, variance_note: 'Over by 1' });
+      expect(closed.status).toBe(200);
+      expect(closed.json.shift.status).toBe('closed');
+      expect(closed.json.shift.expected_cash).toBeGreaterThanOrEqual(50 + 25);
+      expect(closed.json.shift.variance).toBeCloseTo(round2(expectedApprox + 1 - closed.json.shift.expected_cash), 2);
+
+      const summary = (await call(`reports/summary?register_id=${register}`)).json;
+      expect(Array.isArray(summary.by_tax)).toBe(true);
+      if (summary.by_tax.length) {
+        expect(summary.by_tax[0]).toMatchObject({
+          rate_id: expect.any(Number),
+          label: expect.any(String),
+          rate: expect.any(Number),
+          net: expect.any(Number),
+          tax: expect.any(Number),
+          gross: expect.any(Number),
+        });
+      }
+      if (adminToken) {
+        const staffSummary = (await call(`reports/summary?register_id=${register}`, undefined, undefined, adminToken)).json;
+        if (staffSummary.totals.profit !== undefined) {
+          expect(typeof staffSummary.totals.margin).toBe('number');
+        }
+      }
+    } finally {
+      wp('eval', `global $wpdb; $wpdb->delete($wpdb->prefix . 'shoptill_shifts', array('id' => ${shiftId})); delete_option('shoptill_shift_moves_' . ${shiftId}); foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); }`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('supports split-tender refunds with credit notes, card-to-cash cap, atomic exchanges, 5c rounding, and PIN switching', async () => {
+    const admin = adminToken!;
+    const createdOrders: number[] = [];
+    const origRounding = wp('eval', "echo get_option('shoptill_cash_rounding', 'none');").toString().trim();
+    const origCashierRefunds = wp('eval', "echo get_option('shoptill_cashier_refunds', 'no');").toString().trim();
+    const pinUserLogin = clientId();
+    const pinUserId = wp('user', 'create', pinUserLogin, `${pinUserLogin}@example.com`, '--role=shoptill_cashier', '--user_pass=pin-pass', '--porcelain').toString().trim();
+
+    try {
+      // 1. Split-tender refund + card-to-cash cap + credit_note.
+      const cardAmt = round2(total - 2);
+      const splitOrder = (
+        await sale({
+          payments: [
+            { method: 'cash', amount: 2 },
+            { method: 'card', amount: cardAmt },
+          ],
+        })
+      ).json;
+      createdOrders.push(splitOrder.id);
+
+      wp('option', 'update', 'shoptill_cashier_refunds', 'yes');
+      const overCash = await call(`orders/${splitOrder.id}/refund`, {
+        amount: round2(total),
+        method: 'cash',
+        register_id: register,
+      });
+      expect(overCash.status).toBe(422);
+      expect(overCash.json.code).toBe('shoptill_refund_method');
+
+      const splitRefund = await refund(splitOrder, {
+        amount: total,
+        payments: [
+          { method: 'cash', amount: 2 },
+          { method: 'card', amount: cardAmt },
+        ],
+        reason: 'Changed mind',
+      });
+      expect(splitRefund.status).toBe(200);
+      expect(splitRefund.json.credit_note.number).toMatch(/^CN-/);
+      expect(splitRefund.json.refunds[0].method).toBe('split');
+      expect(splitRefund.json.refunds[0].payments).toHaveLength(2);
+
+      // 2. Atomic exchange (return 1 unit, take 2 units, idempotent by client_id).
+      const twoLines = [{ product_id: product.id, qty: 2, price: product.price }];
+      const twoTotal = await due({ lines: twoLines });
+      const origOrder = (await sale({ lines: twoLines, payments: [{ method: 'cash', amount: twoTotal }] })).json;
+      createdOrders.push(origOrder.id);
+
+      const exClientId = `ex-${clientId()}`;
+      const exBody = {
+        return_items: [{ item_id: origOrder.items[0].id, qty: 1, restock: true }],
+        new_lines: twoLines,
+        payments: [{ method: 'cash', amount: round2(twoTotal - origOrder.total / 2) }],
+        register_id: register,
+        client_id: exClientId,
+        reason: 'Size swap',
+      };
+      const ex1 = await call(`orders/${origOrder.id}/exchange`, exBody, undefined, admin);
+      expect(ex1.status).toBe(200);
+      createdOrders.push(ex1.json.order.id);
+      expect(ex1.json.credit_note.number).toMatch(/^CN-/);
+      expect(ex1.json.net_due).toBeGreaterThan(0);
+      const ex2 = await call(`orders/${origOrder.id}/exchange`, exBody, undefined, admin);
+      expect(ex2.status).toBe(200);
+      expect(ex2.json.order.id).toBe(ex1.json.order.id);
+
+      // 3. 5-cent Swedish cash rounding.
+      wp('option', 'update', 'shoptill_cash_rounding', '5c');
+      expect((await call('bootstrap')).json.cash_rounding).toBe('5c');
+      const roundedSale = await call(
+        'orders',
+        {
+          client_id: clientId(),
+          register_id: register,
+          lines: [{ name: 'Bulk item', qty: 1, price: 4.52, taxable: false }],
+          payments: [{ method: 'cash', amount: 4.5 }],
+        },
+        undefined,
+        admin,
+      );
+      expect(roundedSale.status).toBe(200);
+      createdOrders.push(roundedSale.json.id);
+      expect(roundedSale.json.total).toBe(4.5);
+      expect(Number(wp('eval', `echo wc_get_order(${roundedSale.json.id})->get_meta('_shoptill_cash_rounding');`).toString())).toBeCloseTo(-0.02, 2);
+
+      // 4. PIN set + PIN switch + per-IP rate limiting.
+      const pinTok = await signIn(pinUserLogin, 'pin-pass');
+      expect((await call('auth/pin', { pin: '12' }, undefined, pinTok)).status).toBe(422);
+      expect((await call('auth/pin', { pin: '4829' }, undefined, pinTok)).status).toBe(200);
+
+      const switched = await call('auth/pin-switch', { pin: '4829', user_id: Number(pinUserId), register_id: register });
+      expect(switched.status).toBe(200);
+      expect(switched.json.user.id).toBe(Number(pinUserId));
+      expect((await call('bootstrap', undefined, undefined, switched.json.token)).status).toBe(200);
+
+      await withPlugin(
+        `add_filter('shoptill_client_ip', function ($ip) { return isset($_SERVER['HTTP_X_TEST_IP']) ? sanitize_text_field($_SERVER['HTTP_X_TEST_IP']) : $ip; });`,
+        async () => {
+          const badPin = () =>
+            fetch(`${url}/wp-json/shoptill/v1/auth/pin-switch`, {
+              method: 'POST',
+              headers: { Authorization: `Basic ${token}`, 'Content-Type': 'application/json', 'X-Test-Ip': '198.51.100.77', Connection: 'close' },
+              body: JSON.stringify({ pin: '0000', user_id: Number(pinUserId) }),
+            });
+          for (let i = 0; i < 10; i++) {
+            expect((await badPin()).status).toBe(401);
+          }
+          const lockedPin = await badPin();
+          expect(lockedPin.status).toBe(429);
+          expect((await lockedPin.json()).code).toBe('shoptill_locked');
+        },
+      );
+    } finally {
+      wp('eval', `update_option('shoptill_cash_rounding', ${JSON.stringify(origRounding || 'none')}); update_option('shoptill_cashier_refunds', ${JSON.stringify(origCashierRefunds || 'no')}); global $wpdb; $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '%transient%shoptill_pin_%'"); foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); } require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${pinUserId});`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('seals orders into an append-only SHA-256 ledger with gapless sequences, reprints, credit notes, and tamper protection', async () => {
+    const admin = adminToken!;
+    const createdOrders: number[] = [];
+    const createdLedgerIds: number[] = [];
+
+    try {
+      const o1 = (await sale({})).json;
+      createdOrders.push(o1.id);
+      const o2 = (await sale({})).json;
+      createdOrders.push(o2.id);
+
+      expect(o1.fiscal).toBeTruthy();
+      expect(o1.fiscal.doc_number).toMatch(/^INV-\d{4}-\d{6}$/);
+      expect(o1.fiscal.entry_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(Array.isArray(o1.fiscal.tax_breakdown)).toBe(true);
+
+      const seq1 = Number(o1.fiscal.doc_number.split('-').pop());
+      const seq2 = Number(o2.fiscal.doc_number.split('-').pop());
+      expect(seq2).toBe(seq1 + 1);
+
+      // Monotonic copy_number on POST /orders/{id}/reprint.
+      const rp1 = await call(`orders/${o1.id}/reprint`, {}, undefined, admin);
+      expect(rp1.status).toBe(200);
+      expect(rp1.json.copy_number).toBe(1);
+      expect(rp1.json.doc_number).toBe(o1.fiscal.doc_number);
+
+      const rp2 = await call(`orders/${o1.id}/reprint`, {}, undefined, admin);
+      expect(rp2.status).toBe(200);
+      expect(rp2.json.copy_number).toBe(2);
+
+      // Refund appends a chained credit_note ledger entry.
+      const rf = await refund(o2, { amount: total, reason: 'Fiscal return' });
+      expect(rf.status).toBe(200);
+
+      // Ledger listing & chain verification pass for the register.
+      const ledgerRes = await call(`fiscal/ledger?register_id=${encodeURIComponent(register)}&limit=10`, undefined, undefined, admin);
+      expect(ledgerRes.status).toBe(200);
+      expect(ledgerRes.json.entries.some((e: { order_id: number; doc_type: string }) => e.order_id === o1.id && e.doc_type === 'sale')).toBe(true);
+      expect(ledgerRes.json.entries.some((e: { order_id: number; doc_type: string }) => e.order_id === o2.id && e.doc_type === 'credit_note')).toBe(true);
+      for (const row of ledgerRes.json.entries as { id: number; order_id: number }[]) {
+        if (row.order_id === o1.id || row.order_id === o2.id) createdLedgerIds.push(row.id);
+      }
+
+      const verifyOk = await call(`fiscal/verify?register_id=${encodeURIComponent(register)}`, undefined, undefined, admin);
+      expect(verifyOk.status).toBe(200);
+      expect(verifyOk.json.valid).toBe(true);
+      expect(verifyOk.json.checked).toBeGreaterThanOrEqual(3);
+      expect(verifyOk.json.broken_id).toBeNull();
+
+      // Tamper guard blocks unauthorized sealed financial edits while allowing non-financial updates (notes/status).
+      const tamperResult = wp(
+        'eval',
+        `$o = wc_get_order(${o1.id}); $orig = (float) $o->get_total(); $o->set_total($orig + 1); $o->save(); $db = wc_get_order(${o1.id}); $sealed = abs((float) $db->get_total() - $orig) < 0.0001; $code = 'ALLOWED'; try { \\ShopTill\\Fiscal::guard_order_save($o); } catch (WC_Data_Exception $e) { $code = $e->getErrorCode(); } echo ($sealed ? 'DB_SEALED:' : 'DB_TAMPERED:') . $code;`,
+      ).toString().trim();
+      expect(tamperResult).toBe('DB_SEALED:shoptill_fiscal_sealed');
+
+      const noteRes = await call(`orders/${o1.id}/note`, { note: 'Allowed non-financial note', customer: false, request_id: clientId() }, undefined, admin);
+      expect(noteRes.status).toBe(200);
+    } finally {
+      wp('eval', `global $wpdb; $t = $wpdb->prefix . 'shoptill_fiscal_ledger'; ${createdLedgerIds.length ? `$wpdb->query("DELETE FROM {$t} WHERE id IN (${createdLedgerIds.join(',')})");` : ''} foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); }`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('enforces fail-closed webhook security and records terminal_tip and surcharge fees', async () => {
+    const admin = adminToken!;
+    const createdOrders: number[] = [];
+
+    try {
+      const adaptersRes = await call('payments/adapters');
+      expect(adaptersRes.status).toBe(200);
+      expect(Array.isArray(adaptersRes.json.adapters)).toBe(true);
+
+      // Unknown adapter webhook fails closed with 404.
+      const unknownHook = await fetch(`${url}/wp-json/shoptill/v1/payments/webhook/missing-adapter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Connection: 'close' },
+        body: '{}',
+      });
+      expect(unknownHook.status).toBe(404);
+
+      // Registered adapter whose verify_webhook returns false fails closed with 401.
+      await withPlugin(
+        `add_filter('shoptill_payment_adapters', function ($list) {
+          $list[] = new class implements \\ShopTill\\Payment_Adapter {
+            public function id() { return 'mockpay'; }
+            public function label() { return 'MockPay'; }
+            public function capabilities() { return array('terminal'); }
+            public function create_intent(array $args) { return array('intent_id' => 'int_1', 'state' => 'pending', 'amount' => (float) ($args['amount'] ?? 0)); }
+            public function get_intent($id) { return array('intent_id' => $id, 'state' => 'captured', 'amount' => 10); }
+            public function cancel_intent($id) { return array('intent_id' => $id, 'state' => 'cancelled', 'amount' => 10); }
+            public function connection_token(array $args) { return array('secret' => 'sec_1'); }
+            public function verify_webhook(\\WP_REST_Request $request) { return $request->get_header('x-mock-sig') === 'valid'; }
+            public function handle_webhook(\\WP_REST_Request $request) { return array('ok' => true); }
+          };
+          return $list;
+        });`,
+        async () => {
+          const listWithMock = await call('payments/adapters');
+          expect(listWithMock.json.adapters.some((a: { id: string }) => a.id === 'mockpay')).toBe(true);
+
+          const badSig = await fetch(`${url}/wp-json/shoptill/v1/payments/webhook/mockpay`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-mock-sig': 'bad', Connection: 'close' },
+            body: '{}',
+          });
+          expect(badSig.status).toBe(401);
+
+          const okSig = await fetch(`${url}/wp-json/shoptill/v1/payments/webhook/mockpay`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-mock-sig': 'valid', Connection: 'close' },
+            body: '{}',
+          });
+          expect(okSig.status).toBe(200);
+        },
+      );
+
+      // Payment item carrying terminal_tip and surcharge records fee items before balance().
+      const tipAmt = 2.0;
+      const surchargeAmt = 1.5;
+      const orderRes = await call(
+        'orders',
+        {
+          client_id: clientId(),
+          register_id: register,
+          lines: [{ product_id: product.id, qty: 1, price: product.price }],
+          payments: [{ method: 'card', amount: round2(total + tipAmt + surchargeAmt), terminal_tip: tipAmt, surcharge: surchargeAmt }],
+        },
+        undefined,
+        admin,
+      );
+      expect(orderRes.status).toBe(200);
+      createdOrders.push(orderRes.json.id);
+      expect(orderRes.json.total).toBeCloseTo(round2(total + tipAmt + surchargeAmt), 2);
+      const feeCount = Number(wp('eval', `$o = wc_get_order(${orderRes.json.id}); echo count($o->get_fees());`).toString().trim());
+      expect(feeCount).toBe(2);
+    } finally {
+      wp('eval', `global $wpdb; $t = $wpdb->prefix . 'shoptill_fiscal_ledger'; foreach (array(${createdOrders.join(',')}) as $id) { $wpdb->delete($t, array('order_id' => $id)); $o = wc_get_order($id); if ($o) $o->delete(true); }`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('excludes hidden bundle-component products and supports destination delivery tax + shoptill_tax_location', async () => {
+    const admin = adminToken!;
+    const origDestTax = wp('eval', "echo get_option('shoptill_destination_tax', 'no');").toString().trim();
+    const hiddenId = Number(
+      wp(
+        'eval',
+        `$p = new WC_Product_Simple(); $p->set_name('Hidden Component'); $p->set_sku('HIDDEN-PART'); $p->set_regular_price('5'); $p->set_catalog_visibility('hidden'); echo $p->save();`,
+      ).toString().trim(),
+    );
+    const rateId = Number(
+      wp(
+        'eval',
+        `$r = WC_Tax::_insert_tax_rate(array('tax_rate_country' => 'DE', 'tax_rate_state' => '', 'tax_rate' => '19.0000', 'tax_rate_name' => 'DE VAT', 'tax_rate_priority' => 1, 'tax_rate_compound' => 0, 'tax_rate_shipping' => 1, 'tax_rate_order' => 0, 'tax_rate_class' => '')); WC_Cache_Helper::invalidate_cache_group('taxes'); echo $r;`,
+      ).toString().trim(),
+    );
+    const createdOrders: number[] = [];
+
+    try {
+      const cat = await call('products?per_page=100');
+      expect(cat.status).toBe(200);
+      expect((cat.json.products as { id: number }[]).some((p) => p.id === hiddenId)).toBe(false);
+      const ids = await call('products/ids');
+      expect((ids.json as number[]).includes(hiddenId)).toBe(false);
+
+      // Destination tax applies shipping country rate when shoptill_destination_tax = 'yes'.
+      wp('option', 'update', 'shoptill_destination_tax', 'yes');
+      const deAddr = { address_1: '1 Test', city: 'Berlin', state: '', postcode: '10115', country: 'DE' };
+      const deDue = await due({
+        lines: [{ product_id: product.id, qty: 1, price: product.price }],
+        fulfil: 'deliver',
+        delivery_address: deAddr,
+        ship_to: deAddr,
+      });
+
+      const locCheck = wp(
+        'eval',
+        `$loc = \\ShopTill\\Orders::tax_location(array('fulfil' => 'deliver', 'delivery_address' => array('country' => 'DE', 'city' => 'Berlin'))); echo $loc['country'];`,
+      ).toString().trim();
+      expect(locCheck).toBe('DE');
+
+      // shoptill_destination_tax applies destination VAT breakdown onto delivered orders.
+      const filteredOrder = await call(
+        'orders',
+        {
+          client_id: clientId(),
+          register_id: register,
+          lines: [{ product_id: product.id, qty: 1, price: product.price }],
+          fulfil: 'deliver',
+          delivery_address: deAddr,
+          ship_to: deAddr,
+          payments: [{ method: 'cash', amount: round2(deDue) }],
+        },
+        undefined,
+        admin,
+      );
+      expect(filteredOrder.status).toBe(200);
+      createdOrders.push(filteredOrder.json.id);
+      const breakdown = filteredOrder.json.fiscal.tax_breakdown as { label: string }[];
+      expect(breakdown.some((r) => r.label === 'DE VAT')).toBe(true);
+
+      // shoptill_tax_location filter overrides resolved tax location cleanly even with destination_tax disabled.
+      wp('option', 'update', 'shoptill_destination_tax', 'no');
+      await withPlugin(
+        `add_filter('shoptill_tax_location', function () { return array('country' => 'DE', 'state' => '', 'postcode' => '', 'city' => 'Berlin'); });`,
+        async () => {
+          const overrideDue = await due({});
+          const overrideOrder = await sale({ payments: [{ method: 'cash', amount: round2(overrideDue) }] });
+          expect(overrideOrder.status).toBe(200);
+          createdOrders.push(overrideOrder.json.id);
+          const overrideBreakdown = overrideOrder.json.fiscal.tax_breakdown as { label: string }[];
+          expect(overrideBreakdown.some((r) => r.label === 'DE VAT')).toBe(true);
+        },
+      );
+    } finally {
+      wp('eval', `update_option('shoptill_destination_tax', ${JSON.stringify(origDestTax || 'no')}); WC_Tax::_delete_tax_rate(${rateId}); WC_Cache_Helper::invalidate_cache_group('taxes'); wp_delete_post(${hiddenId}, true); global $wpdb; $t = $wpdb->prefix . 'shoptill_fiscal_ledger'; foreach (array(${createdOrders.join(',')}) as $id) { $wpdb->delete($t, array('order_id' => $id)); $o = wc_get_order($id); if ($o) $o->delete(true); }`);
     }
   }, 60_000);
 });

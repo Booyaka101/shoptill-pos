@@ -1,14 +1,20 @@
 import { computed, effect, signal } from '@preact/signals';
-import type { Bootstrap, Product, Register } from './api';
+import type { Bootstrap, Currency, Product, Register, ShiftRecord, StockEntry } from './api';
+import { decodeScan, gtinKey, upceToUpca, type ScaleBarcodeRule } from './barcode';
 import { emptyCart, totals, type Cart } from './cart';
-import type { QueuedOrder } from './db';
+import type { QueuedOrder, Receipt } from './db';
 import { flushPendingReload, setKv, setReloadGuard } from './db';
+import { normalizeSearch } from './i18n';
 
 export type Screen = 'sell' | 'orders' | 'reports' | 'settings';
 
 export const boot = signal<Bootstrap | null>(null);
 export const register = signal<Register | null>(null);
 export const products = signal<Map<number, Product>>(new Map());
+/** Decoupled live stock map so 60s stock deltas do not clone the 50k product catalog Map. */
+export const stockById = signal<Map<number, StockEntry>>(new Map());
+export const stockSeq = signal<number>(0);
+export const activeShift = signal<ShiftRecord | null>(null);
 export const cart = signal<Cart>(emptyCart());
 /** Set while this tab takes payment, when the sale must not change under it. */
 export const checkingOut = signal(false);
@@ -34,6 +40,61 @@ export type SaleLine = { product_id?: number; qty: number };
 
 export const stockHolder = (id: number) => products.value.get(id)?.stock_id ?? id;
 
+/** Reads live stock from decoupled `stockById`, falling back to the product snapshot. */
+export function productStock(p: Product): StockEntry {
+  return stockById.value.get(p.id) ?? { stock_quantity: p.stock_quantity, stock_status: p.stock_status };
+}
+
+/** O(1) GTIN index across sellable simple products and variations. */
+export const byGtin = computed(() => {
+  const map = new Map<string, number>();
+  for (const p of products.value.values()) {
+    if (p.type === 'variable' || !p.gtin) continue;
+    const raw = gtinKey(p.gtin);
+    if (raw && !map.has(raw)) map.set(raw, p.id);
+    const expanded = gtinKey(upceToUpca(p.gtin));
+    if (expanded && !map.has(expanded)) map.set(expanded, p.id);
+  }
+  return map;
+});
+
+/** O(1) SKU index (lowercased) across sellable simple products and variations. */
+export const bySku = computed(() => {
+  const map = new Map<string, number>();
+  for (const p of products.value.values()) {
+    if (p.type === 'variable' || !p.sku) continue;
+    const key = p.sku.trim().toLowerCase();
+    if (key && !map.has(key)) map.set(key, p.id);
+  }
+  return map;
+});
+
+/** Pre-normalized search strings per product ID so grid filtering avoids per-keystroke normalization. */
+export const normSearch = computed(() => {
+  const locale = boot.value?.bcp47 || 'en-US';
+  const map = new Map<number, string>();
+  for (const p of products.value.values()) {
+    map.set(p.id, normalizeSearch(`${p.name}\0${p.sku}\0${p.gtin}`, locale));
+  }
+  return map;
+});
+
+/** O(1) product lookup by barcode/SKU using `byGtin` and `bySku` indices. */
+export function lookupByCode(
+  code: string,
+  opts?: { rules?: ScaleBarcodeRule[]; decimals?: number; verifyCheckDigit?: boolean },
+): Product | undefined {
+  const trimmed = code.trim();
+  if (!trimmed) return undefined;
+  const rawHit = byGtin.value.get(gtinKey(upceToUpca(trimmed)));
+  if (rawHit !== undefined) return products.value.get(rawHit);
+  const decoded = decodeScan(trimmed, opts);
+  const gtinHit = byGtin.value.get(gtinKey(decoded.lookup));
+  if (gtinHit !== undefined) return products.value.get(gtinHit);
+  const skuHit = bySku.value.get(decoded.lookup.toLowerCase());
+  return skuHit !== undefined ? products.value.get(skuHit) : undefined;
+}
+
 /** Quantities per stock holder, so variations sharing their parent's stock add up. */
 export function stockUse(lines: SaleLine[]) {
   const out = new Map<number, number>();
@@ -51,9 +112,10 @@ export const reserved = computed(() =>
 );
 
 /** Products the grid shows: simple products and variable parents, never bare variations. */
-export const catalogue = computed(() =>
-  [...products.value.values()].filter((p) => p.type !== 'variation').sort((a, b) => a.name.localeCompare(b.name)),
-);
+export const catalogue = computed(() => {
+  const collator = new Intl.Collator(boot.value?.bcp47 || undefined, { numeric: true, sensitivity: 'base' });
+  return [...products.value.values()].filter((p) => p.type !== 'variation').sort((a, b) => collator.compare(a.name, b.name));
+});
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 /** Says something briefly. An `undo` puts its action behind a link in the toast, and buys it a longer moment. */
@@ -196,6 +258,25 @@ export function persist() {
   effect(() => {
     const value = cart.value;
     if (value !== fromTab && !first) tabs?.postMessage(value);
+    if (!first && boot.value && !checkingOut.value) {
+      const t = totals(value, boot.value.tax);
+      publishCustomerDisplay({
+        type: value.lines.length ? 'cart' : 'idle',
+        storeName: boot.value.store.store_name,
+        currency: boot.value.currency,
+        lines: value.lines.map((l, i) => ({
+          name: l.name,
+          qty: l.qty,
+          price: l.price,
+          total: t.lines[i]?.display ?? l.price * l.qty,
+          discount: l.discount,
+        })),
+        subtotal: t.displaySubtotal,
+        discount: t.displayDiscount,
+        tax: t.tax,
+        total: t.total,
+      });
+    }
     first = false;
     clearTimeout(cartSave);
     // An emptied cart is saved at once: a crash just after a sale mustn't bring the sold cart back.
@@ -220,4 +301,71 @@ export function persist() {
     apply();
     void setKv('theme', theme.value);
   });
+}
+
+export interface CustomerDisplayPayload {
+  type: 'cart' | 'checkout' | 'receipt' | 'idle';
+  storeName?: string;
+  currency?: Currency;
+  lines?: { name: string; qty: number; price: number; total: number; discount: number }[];
+  subtotal?: number;
+  discount?: number;
+  tax?: number;
+  total?: number;
+  tendered?: number;
+  change?: number;
+  due?: number;
+  receipt?: Receipt | null;
+}
+
+const CUSTOMER_DISPLAY_CHANNEL = 'shoptill-customer-display';
+const PARKED_CHANNEL = 'shoptill-parked';
+
+let displayChannel: BroadcastChannel | null = null;
+let parkedChannel: BroadcastChannel | null = null;
+
+function getDisplayChannel(): BroadcastChannel | null {
+  if (!displayChannel && typeof BroadcastChannel !== 'undefined') {
+    displayChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+  }
+  return displayChannel;
+}
+
+function getParkedChannel(): BroadcastChannel | null {
+  if (!parkedChannel && typeof BroadcastChannel !== 'undefined') {
+    parkedChannel = new BroadcastChannel(PARKED_CHANNEL);
+  }
+  return parkedChannel;
+}
+
+export function publishCustomerDisplay(payload: CustomerDisplayPayload): void {
+  getDisplayChannel()?.postMessage(payload);
+}
+
+export function subscribeCustomerDisplay(onMessage: (payload: CustomerDisplayPayload) => void): () => void {
+  if (typeof BroadcastChannel === 'undefined') return () => {};
+  const ch = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+  const handler = (e: MessageEvent<CustomerDisplayPayload>) => {
+    if (e.data) onMessage(e.data);
+  };
+  ch.addEventListener('message', handler);
+  return () => {
+    ch.removeEventListener('message', handler);
+    ch.close();
+  };
+}
+
+export function publishParkedChanged(): void {
+  getParkedChannel()?.postMessage({ at: Date.now() });
+}
+
+export function subscribeParkedChanged(onChange: () => void): () => void {
+  if (typeof BroadcastChannel === 'undefined') return () => {};
+  const ch = new BroadcastChannel(PARKED_CHANNEL);
+  const handler = () => onChange();
+  ch.addEventListener('message', handler);
+  return () => {
+    ch.removeEventListener('message', handler);
+    ch.close();
+  };
 }

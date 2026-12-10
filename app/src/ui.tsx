@@ -5,9 +5,53 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { listenForScans, SCAN_GAP } from './barcode';
 import { uid } from './cart';
 import { getKv, setKv } from './db';
+import { t } from './i18n';
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])';
+
+let openModals = 0;
+
+function setBackgroundInert(inert: boolean) {
+  if (typeof document === 'undefined') return;
+  for (const el of document.querySelectorAll<HTMLElement>('#app > .app, #app > main.login')) {
+    el.inert = inert;
+    if (inert) el.setAttribute('aria-hidden', 'true');
+    else el.removeAttribute('aria-hidden');
+  }
+}
+
+/** Keeps `--vvh`, `--vvo`, and `--kb` synced to `visualViewport` so modals and toasts stay clear of soft keyboards. */
+export function startViewportVars(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const root = document.documentElement;
+  const update = () => {
+    const vv = window.visualViewport;
+    if (!vv) {
+      root.style.setProperty('--vvh', `${window.innerHeight}px`);
+      root.style.setProperty('--vvo', '0px');
+      root.style.setProperty('--kb', '0px');
+      delete root.dataset.keyboard;
+      return;
+    }
+    const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    root.style.setProperty('--vvo', `${Math.round(vv.offsetTop)}px`);
+    root.style.setProperty('--kb', `${kb}px`);
+    if (kb > 0) root.dataset.keyboard = 'open';
+    else delete root.dataset.keyboard;
+  };
+  update();
+  const vv = window.visualViewport;
+  vv?.addEventListener('resize', update);
+  vv?.addEventListener('scroll', update);
+  window.addEventListener('resize', update);
+  return () => {
+    vv?.removeEventListener('resize', update);
+    vv?.removeEventListener('scroll', update);
+    window.removeEventListener('resize', update);
+  };
+}
 
 export function Modal(props: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean; footer?: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -15,7 +59,9 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
   onClose.current = props.onClose;
   useLayoutEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
+    if (openModals++ === 0) setBackgroundInert(true);
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       const modals = document.querySelectorAll('.modal');
       if (modals[modals.length - 1] !== ref.current) return;
       if (e.key === 'Escape') onClose.current();
@@ -29,10 +75,23 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
         items[next].focus();
       }
     };
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement) {
+        target.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    const modalEl = ref.current;
     window.addEventListener('keydown', onKey);
-    (ref.current?.querySelector<HTMLElement>('[autofocus]') ?? ref.current)?.focus();
+    modalEl?.addEventListener('focusin', onFocusIn);
+    (modalEl?.querySelector<HTMLElement>('[autofocus]') ?? modalEl)?.focus();
     return () => {
       window.removeEventListener('keydown', onKey);
+      modalEl?.removeEventListener('focusin', onFocusIn);
+      if (--openModals <= 0) {
+        openModals = 0;
+        setBackgroundInert(false);
+      }
       if (opener?.isConnected) opener.focus();
     };
   }, []);
@@ -47,7 +106,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
       <div class={`modal${props.wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={props.title} ref={ref} tabIndex={-1}>
         <header>
           <h2>{props.title}</h2>
-          <button class="icon" aria-label="Close" onClick={props.onClose}>
+          <button class="icon" aria-label={t('Close')} onClick={props.onClose}>
             ✕
           </button>
         </header>
@@ -111,6 +170,7 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
       tapped.current = e.target instanceof Element ? e.target.closest('button, a') : null;
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Tab') tapped.current = null;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const modals = document.querySelectorAll('.modal');
@@ -139,7 +199,7 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
   return (
     <div class="keypad" ref={pad}>
       {KEYS.map((k) => (
-        <button key={k} type="button" onClick={() => press(k)} aria-label={k === '⌫' ? 'Backspace' : k}>
+        <button key={k} type="button" onClick={() => press(k)} aria-label={k === '⌫' ? t('Backspace') : k}>
           {k}
         </button>
       ))}
@@ -183,9 +243,9 @@ export function ConfirmHost() {
     confirmQueue.value = confirmQueue.value.slice(1);
     resolve(ok);
   };
-  const title = options.title ?? (options.alert ? 'Notice' : 'Confirm');
-  const confirmLabel = options.confirmLabel ?? (options.alert ? 'OK' : 'Confirm');
-  const cancelLabel = options.cancelLabel ?? 'Cancel';
+  const title = options.title ?? (options.alert ? t('Notice') : t('Confirm'));
+  const confirmLabel = options.confirmLabel ?? (options.alert ? t('OK') : t('Confirm'));
+  const cancelLabel = options.cancelLabel ?? t('Cancel');
   return (
     <Modal
       title={title}
@@ -274,8 +334,28 @@ export function requestIds(scope: string) {
   };
 }
 
+/** Triggers a client-side file download and revokes the object URL once Safari/browsers start reading it. */
+export function downloadFile(filename: string, parts: BlobPart[], type: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(parts, { type }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/** Warns when the browser has not granted persistent storage and unsynced sales are at risk of eviction. */
+export function StorageWarningBanner({ show }: { show: boolean }) {
+  if (!show) return null;
+  return (
+    <div class="banner" role="alert">
+      <strong>{t('Offline storage is not marked persistent in this browser.')}</strong>
+      <span>{t('Add ShopTill to your Home Screen and keep this device synced so browser storage cleanup does not remove unsynced sales.')}</span>
+    </div>
+  );
+}
+
 export function Spinner() {
-  return <span class="spinner" aria-label="Loading" />;
+  return <span class="spinner" aria-label={t('Loading')} />;
 }
 
 /**
