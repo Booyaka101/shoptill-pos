@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { api, ApiError, type CreateProductInput, type Product } from '../api';
 import { t } from '../i18n';
 import { formatDecimal, parseAmount, parseDecimal } from '../money';
-import { boot, notify, products, reserved, stockHolder } from '../state';
+import { boot, notify, products, productStock, reserved, stockHolder } from '../state';
 import { pollStock, saveEdited } from '../sync';
 import { Modal, Spinner } from '../ui';
 
@@ -142,12 +142,15 @@ export function ProductEditor({ product, onClose }: { product: Product; onClose:
   const withCost = !!boot.value?.cogs && product.cost !== undefined;
   // What the fields opened with. A sync or stock poll can change the product under an open dialog,
   // and only what the cashier changed is sent.
-  const [start, setStart] = useState(() => ({
-    regular: product.regular_price === null ? '' : formatDecimal(product.regular_price),
-    sale: product.on_sale && product.price !== null ? formatDecimal(product.price) : '',
-    stock: product.stock_quantity === null ? '' : formatDecimal(product.stock_quantity),
-    cost: product.cost === null || product.cost === undefined ? '' : formatDecimal(product.cost),
-  }));
+  const [start, setStart] = useState(() => {
+    const initialStock = productStock(product).stock_quantity;
+    return {
+      regular: product.regular_price === null ? '' : formatDecimal(product.regular_price),
+      sale: product.on_sale && product.price !== null ? formatDecimal(product.price) : '',
+      stock: initialStock === null ? '' : formatDecimal(initialStock),
+      cost: product.cost === null || product.cost === undefined ? '' : formatDecimal(product.cost),
+    };
+  });
   const [regular, setRegular] = useState(start.regular);
   const [sale, setSale] = useState(start.sale);
   const [stock, setStock] = useState(start.stock);
@@ -180,7 +183,8 @@ export function ProductEditor({ product, onClose }: { product: Product; onClose:
       setError(err instanceof Error ? err.message : String(err));
       if (err instanceof ApiError && err.code === 'shoptill_stock_changed') {
         await pollStock().catch(() => {});
-        const qtyNow = products.value.get(product.id)?.stock_quantity;
+        const current = products.value.get(product.id) ?? product;
+        const qtyNow = productStock(current).stock_quantity;
         const now = qtyNow === null || qtyNow === undefined ? '' : formatDecimal(qtyNow);
         setStart((s) => ({ ...s, stock: now }));
         setStock(now);
