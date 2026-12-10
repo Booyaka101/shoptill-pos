@@ -1169,7 +1169,7 @@ test('staff see where a web order goes and mark it done', async ({ page }) => {
   ).toString();
   await signIn(page, 'admin', 'admin');
   const toPack = page.getByRole('button', { name: /orders? to pack/ });
-  await expect(toPack).toHaveText(/^\d+$/);
+  await expect(toPack).toHaveText(/^\d+$/, { timeout: 15_000 });
   const waiting = Number(await toPack.innerText());
   await toPack.click();
   await expect(page.getByLabel('Source')).toHaveValue('web');

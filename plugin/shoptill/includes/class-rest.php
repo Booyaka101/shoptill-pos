@@ -583,81 +583,46 @@ final class Rest {
 	 * Lightweight processing order counts for web pack-queue and POS collect/deliver orders.
 	 */
 	public static function pack_counts() {
-		global $wpdb;
-		$hpos  = OrderUtil::custom_orders_table_usage_is_enabled();
-		$web   = 0;
-		$later = 0;
-
-		if ( $hpos ) {
-			$orders_table = $wpdb->prefix . 'wc_orders';
-			$op_table     = $wpdb->prefix . 'wc_orders_operational_data';
-			$meta_table   = $wpdb->prefix . 'wc_orders_meta';
-			if ( current_user_can( 'edit_shop_orders' ) ) {
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast HPOS pack-queue count.
-				$web = (int) $wpdb->get_var(
-					$wpdb->prepare(
-						"SELECT COUNT(DISTINCT o.id) FROM %i o LEFT JOIN %i op ON op.order_id = o.id WHERE o.type = 'shop_order' AND o.status = 'wc-processing' AND (op.created_via IS NULL OR op.created_via != %s)",
-						$orders_table,
-						$op_table,
-						Plugin::SOURCE
-					)
-				);
-			}
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast HPOS POS-later pack count.
-			$later = (int) $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT COUNT(DISTINCT o.id) FROM %i o INNER JOIN %i op ON op.order_id = o.id INNER JOIN %i m ON m.order_id = o.id AND m.meta_key = %s WHERE o.type = 'shop_order' AND o.status = 'wc-processing' AND op.created_via = %s AND m.meta_value != ''",
-					$orders_table,
-					$op_table,
-					$meta_table,
-					Orders::META_FULFIL,
-					Plugin::SOURCE
-				)
-			);
-		} else {
-			if ( current_user_can( 'edit_shop_orders' ) ) {
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast CPT pack-queue count.
-				$web = (int) $wpdb->get_var(
-					$wpdb->prepare(
-						"SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} cv ON cv.post_id = p.ID AND cv.meta_key = '_created_via' WHERE p.post_type = 'shop_order' AND p.post_status = 'wc-processing' AND (cv.meta_value IS NULL OR cv.meta_value != %s)",
-						Plugin::SOURCE
-					)
-				);
-			}
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast CPT POS-later pack count.
-			$later = (int) $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} cv ON cv.post_id = p.ID AND cv.meta_key = '_created_via' INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = %s WHERE p.post_type = 'shop_order' AND p.post_status = 'wc-processing' AND cv.meta_value = %s AND f.meta_value != ''",
-					Orders::META_FULFIL,
-					Plugin::SOURCE
-				)
-			);
-		}
-
-		return array(
-			'web'   => $web,
-			'later' => $later,
-		);
-	}
-
-	public static function create_order( WP_REST_Request $request ) {
-		$order = Orders::create( (array) $request->get_json_params() );
-		return is_wp_error( $order ) ? $order : self::order_payload( $order );
-	}
-
-	public static function orders( WP_REST_Request $request ) {
-		$args = array(
-			'limit'    => 25,
-			'page'     => max( 1, (int) $request['page'] ),
+		$hpos           = OrderUtil::custom_orders_table_usage_is_enabled();
+		$base           = array(
+			'limit'    => 1,
 			'paginate' => true,
-			'orderby'  => 'date ID',
-			'order'    => 'DESC',
+			'status'   => array( 'processing' ),
 			'type'     => 'shop_order',
+			'orderby'  => 'ID',
+			'order'    => 'DESC',
 		);
-		$hpos  = OrderUtil::custom_orders_table_usage_is_enabled();
-		$meta  = array();
-		$later = 'later' === $request['source'];
-		if ( 'pos' === $request['source'] || $later || ! current_user_can( 'edit_shop_orders' ) ) {
+		$web            = 0;
+		$newest_web_id  = null;
+		$newest_web_num = null;
+		if ( current_user_can( 'edit_shop_orders' ) ) {
+			$web_spec = self::source_query_args( 'web', $hpos );
+			$web_res  = self::run_wc_order_query( $base + $web_spec['args'], $web_spec['meta'] );
+			$web      = (int) $web_res->total;
+			if ( ! empty( $web_res->orders[0] ) && $web_res->orders[0] instanceof WC_Order ) {
+				$newest_web_id  = $web_res->orders[0]->get_id();
+				$newest_web_num = $web_res->orders[0]->get_order_number();
+			}
+		}
+		$later_spec = self::source_query_args( 'later', $hpos );
+		$later_res  = self::run_wc_order_query( $base + $later_spec['args'], $later_spec['meta'] );
+		$out        = array(
+			'web'   => $web,
+			'later' => (int) $later_res->total,
+		);
+		if ( null !== $newest_web_id ) {
+			$out['newest_web_id']     = $newest_web_id;
+			$out['newest_web_number'] = $newest_web_num;
+		}
+		return $out;
+	}
+
+	private static function source_query_args( $source, $hpos ) {
+		$args    = array();
+		$meta    = array();
+		$later   = 'later' === $source;
+		$not_pos = null;
+		if ( 'pos' === $source || $later || ! current_user_can( 'edit_shop_orders' ) ) {
 			$args['created_via'] = Plugin::SOURCE;
 			if ( $later ) {
 				$meta[] = array(
@@ -665,7 +630,7 @@ final class Rest {
 					'compare' => 'EXISTS',
 				);
 			}
-		} elseif ( 'web' === $request['source'] ) {
+		} elseif ( 'web' === $source ) {
 			$made = $hpos ? array( 'field' => 'created_via' ) : array( 'key' => '_created_via' );
 			// Orders a plugin made without saying where come from the web too.
 			$not_pos = array(
@@ -682,17 +647,60 @@ final class Rest {
 				$meta[] = $not_pos;
 			}
 		}
+		return array(
+			'args'    => $args,
+			'meta'    => $meta,
+			'later'   => $later,
+			'not_pos' => $not_pos,
+		);
+	}
+
+	private static function run_wc_order_query( array $args, array $meta ) {
+		$hpos = OrderUtil::custom_orders_table_usage_is_enabled();
 		if ( $meta && $hpos ) {
 			$args['meta_query'] = $meta; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-		} elseif ( $meta ) {
-			// The legacy order store drops a meta_query passed to wc_get_orders().
-			$legacy = static function ( $query ) use ( $meta ) {
-				foreach ( $meta as $clause ) {
-					$query['meta_query'][] = $clause;
-				}
-				return $query;
-			};
+			return wc_get_orders( $args );
 		}
+		if ( ! $meta ) {
+			return wc_get_orders( $args );
+		}
+		// The legacy order store drops a meta_query passed to wc_get_orders().
+		$legacy = static function ( $query ) use ( $meta ) {
+			foreach ( $meta as $clause ) {
+				$query['meta_query'][] = $clause;
+			}
+			return $query;
+		};
+		add_filter( 'woocommerce_order_data_store_cpt_get_orders_query', $legacy );
+		try {
+			return wc_get_orders( $args );
+		} finally {
+			remove_filter( 'woocommerce_order_data_store_cpt_get_orders_query', $legacy );
+		}
+	}
+
+	public static function create_order( WP_REST_Request $request ) {
+		$order = Orders::create( (array) $request->get_json_params() );
+		return is_wp_error( $order ) ? $order : self::order_payload( $order );
+	}
+
+	public static function orders( WP_REST_Request $request ) {
+		$hpos    = OrderUtil::custom_orders_table_usage_is_enabled();
+		$spec    = self::source_query_args( $request['source'], $hpos );
+		$later   = $spec['later'];
+		$not_pos = $spec['not_pos'];
+		$meta    = $spec['meta'];
+		$args    = array_merge(
+			array(
+				'limit'    => 25,
+				'page'     => max( 1, (int) $request['page'] ),
+				'paginate' => true,
+				'orderby'  => 'date ID',
+				'order'    => 'DESC',
+				'type'     => 'shop_order',
+			),
+			$spec['args']
+		);
 		$customer = max( 0, (int) $request['customer_id'] );
 		if ( $customer ) {
 			$args['customer_id'] = $customer;
@@ -705,14 +713,14 @@ final class Rest {
 		if ( '' !== $search ) {
 			$order = ctype_digit( ltrim( $search, '#' ) ) ? wc_get_order( (int) ltrim( $search, '#' ) ) : null;
 			$fits  = $order instanceof WC_Order && self::can_see( $order )
-				&& ( isset( $args['created_via'] ) ? Plugin::is_pos_order( $order ) : ! isset( $not_pos ) || ! Plugin::is_pos_order( $order ) )
+				&& ( isset( $args['created_via'] ) ? Plugin::is_pos_order( $order ) : null === $not_pos || ! Plugin::is_pos_order( $order ) )
 				&& ( ! isset( $args['status'] ) || $order->has_status( $args['status'] ) )
 				&& ( ! $customer || $order->get_customer_id() === $customer )
 				&& ( ! $later || $order->get_meta( Orders::META_FULFIL ) );
 			if ( $fits ) {
 				$orders = array( $order );
 				$pages  = 1;
-			} elseif ( OrderUtil::custom_orders_table_usage_is_enabled() ) {
+			} elseif ( $hpos ) {
 				// Not an order number, so perhaps a phone number. On this store wc_order_search() stops at ten matches.
 				$args['s'] = $search;
 			} else {
@@ -722,16 +730,7 @@ final class Rest {
 			}
 		}
 		if ( ! isset( $orders ) ) {
-			if ( isset( $legacy ) ) {
-				add_filter( 'woocommerce_order_data_store_cpt_get_orders_query', $legacy );
-			}
-			try {
-				$result = wc_get_orders( $args );
-			} finally {
-				if ( isset( $legacy ) ) {
-					remove_filter( 'woocommerce_order_data_store_cpt_get_orders_query', $legacy );
-				}
-			}
+			$result = self::run_wc_order_query( $args, $meta );
 			$orders = $result->orders;
 			$pages  = $result->max_num_pages;
 		}
