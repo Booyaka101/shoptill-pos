@@ -2463,7 +2463,7 @@ describe.skipIf(!url || !token)('sales API', () => {
     const rateId = Number(
       wp(
         'eval',
-        `echo WC_Tax::_insert_tax_rate(array('tax_rate_country' => 'DE', 'tax_rate_state' => '', 'tax_rate' => '19.0000', 'tax_rate_name' => 'DE VAT', 'tax_rate_priority' => 1, 'tax_rate_compound' => 0, 'tax_rate_shipping' => 1, 'tax_rate_order' => 0, 'tax_rate_class' => ''));`,
+        `$r = WC_Tax::_insert_tax_rate(array('tax_rate_country' => 'DE', 'tax_rate_state' => '', 'tax_rate' => '19.0000', 'tax_rate_name' => 'DE VAT', 'tax_rate_priority' => 1, 'tax_rate_compound' => 0, 'tax_rate_shipping' => 1, 'tax_rate_order' => 0, 'tax_rate_class' => '')); WC_Cache_Helper::invalidate_cache_group('taxes'); echo $r;`,
       ).toString().trim(),
     );
     const createdOrders: number[] = [];
@@ -2478,18 +2478,12 @@ describe.skipIf(!url || !token)('sales API', () => {
       // Destination tax applies shipping country rate when shoptill_destination_tax = 'yes'.
       wp('option', 'update', 'shoptill_destination_tax', 'yes');
       const deAddr = { address_1: '1 Test', city: 'Berlin', state: '', postcode: '10115', country: 'DE' };
-      const deDueRes = await call(
-        'orders/preview',
-        {
-          lines: [{ product_id: product.id, qty: 1, price: product.price }],
-          fulfil: 'deliver',
-          delivery_address: deAddr,
-          ship_to: deAddr,
-        },
-        undefined,
-        admin,
-      );
-      expect(deDueRes.status).toBe(200);
+      const deDue = await due({
+        lines: [{ product_id: product.id, qty: 1, price: product.price }],
+        fulfil: 'deliver',
+        delivery_address: deAddr,
+        ship_to: deAddr,
+      });
 
       const locCheck = wp(
         'eval',
@@ -2507,7 +2501,7 @@ describe.skipIf(!url || !token)('sales API', () => {
           fulfil: 'deliver',
           delivery_address: deAddr,
           ship_to: deAddr,
-          payments: [{ method: 'cash', amount: round2(deDueRes.json.total) }],
+          payments: [{ method: 'cash', amount: round2(deDue) }],
         },
         undefined,
         admin,
@@ -2522,13 +2516,16 @@ describe.skipIf(!url || !token)('sales API', () => {
       await withPlugin(
         `add_filter('shoptill_tax_location', function () { return array('country' => 'DE', 'state' => '', 'postcode' => '', 'city' => 'Berlin'); });`,
         async () => {
-          const overridePreview = await call('orders/preview', { lines: [{ product_id: product.id, qty: 1, price: product.price }] }, undefined, admin);
-          expect(overridePreview.status).toBe(200);
-          expect((overridePreview.json.taxes as { label: string }[]).some((t) => t.label === 'DE VAT')).toBe(true);
+          const overrideDue = await due({});
+          const overrideOrder = await sale({ payments: [{ method: 'cash', amount: round2(overrideDue) }] });
+          expect(overrideOrder.status).toBe(200);
+          createdOrders.push(overrideOrder.json.id);
+          const overrideBreakdown = overrideOrder.json.fiscal.tax_breakdown as { label: string }[];
+          expect(overrideBreakdown.some((r) => r.label === 'DE VAT')).toBe(true);
         },
       );
     } finally {
-      wp('eval', `update_option('shoptill_destination_tax', ${JSON.stringify(origDestTax || 'no')}); WC_Tax::_delete_tax_rate(${rateId}); wp_delete_post(${hiddenId}, true); global $wpdb; $t = $wpdb->prefix . 'shoptill_fiscal_ledger'; foreach (array(${createdOrders.join(',')}) as $id) { $wpdb->delete($t, array('order_id' => $id)); $o = wc_get_order($id); if ($o) $o->delete(true); }`);
+      wp('eval', `update_option('shoptill_destination_tax', ${JSON.stringify(origDestTax || 'no')}); WC_Tax::_delete_tax_rate(${rateId}); WC_Cache_Helper::invalidate_cache_group('taxes'); wp_delete_post(${hiddenId}, true); global $wpdb; $t = $wpdb->prefix . 'shoptill_fiscal_ledger'; foreach (array(${createdOrders.join(',')}) as $id) { $wpdb->delete($t, array('order_id' => $id)); $o = wc_get_order($id); if ($o) $o->delete(true); }`);
     }
   }, 60_000);
 });
