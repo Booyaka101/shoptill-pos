@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals';
-import { bytesToHex, type PrinterError, type PrintTransport } from './types';
+import { bytesToHex, normalizeTransportUrl, type PrinterError, type PrintTransport } from './types';
 
 let endpointUrl = '';
 const connected = signal(false);
@@ -7,10 +7,7 @@ const name = signal<string | null>(null);
 const error = signal<PrinterError | null>(null);
 
 function normalizeEposUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}/cgi-bin/epos/service.cgi?devid=local_printer&timeout=10000`;
+  return normalizeTransportUrl(raw, '/cgi-bin/epos/service.cgi?devid=local_printer&timeout=10000');
 }
 
 export const eposTransport: PrintTransport = {

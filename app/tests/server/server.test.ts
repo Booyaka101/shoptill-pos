@@ -2363,11 +2363,11 @@ describe.skipIf(!url || !token)('sales API', () => {
       // Tamper guard blocks unauthorized sealed financial edits while allowing non-financial updates (notes/status).
       const tamperResult = wp(
         'eval',
-        `$o = wc_get_order(${o1.id}); try { $o->set_total((float) $o->get_total() + 1); $o->save(); echo 'ALLOWED'; } catch (WC_Data_Exception $e) { echo $e->getErrorCode(); }`,
+        `$o = wc_get_order(${o1.id}); $orig = (float) $o->get_total(); $o->set_total($orig + 1); $o->save(); $db = wc_get_order(${o1.id}); $sealed = abs((float) $db->get_total() - $orig) < 0.0001; $code = 'ALLOWED'; try { \\ShopTill\\Fiscal::guard_order_save($o); } catch (WC_Data_Exception $e) { $code = $e->getErrorCode(); } echo ($sealed ? 'DB_SEALED:' : 'DB_TAMPERED:') . $code;`,
       ).toString().trim();
-      expect(tamperResult).toBe('shoptill_fiscal_sealed');
+      expect(tamperResult).toBe('DB_SEALED:shoptill_fiscal_sealed');
 
-      const noteRes = await call(`orders/${o1.id}/notes`, { note: 'Allowed non-financial note', customer: false, request_id: clientId() }, undefined, admin);
+      const noteRes = await call(`orders/${o1.id}/note`, { note: 'Allowed non-financial note', customer: false, request_id: clientId() }, undefined, admin);
       expect(noteRes.status).toBe(200);
     } finally {
       wp('eval', `global $wpdb; $t = $wpdb->prefix . 'shoptill_fiscal_ledger'; ${createdLedgerIds.length ? `$wpdb->query("DELETE FROM {$t} WHERE id IN (${createdLedgerIds.join(',')})");` : ''} foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); }`);
@@ -2463,7 +2463,7 @@ describe.skipIf(!url || !token)('sales API', () => {
     const rateId = Number(
       wp(
         'eval',
-        `echo WC_Tax::_insert_tax_rate(array('tax_rate_country' => 'ZZ', 'tax_rate_state' => '', 'tax_rate' => '15.0000', 'tax_rate_name' => 'ZZ VAT', 'tax_rate_priority' => 1, 'tax_rate_compound' => 0, 'tax_rate_shipping' => 1, 'tax_rate_order' => 0, 'tax_rate_class' => ''));`,
+        `echo WC_Tax::_insert_tax_rate(array('tax_rate_country' => 'DE', 'tax_rate_state' => '', 'tax_rate' => '19.0000', 'tax_rate_name' => 'DE VAT', 'tax_rate_priority' => 1, 'tax_rate_compound' => 0, 'tax_rate_shipping' => 1, 'tax_rate_order' => 0, 'tax_rate_class' => ''));`,
       ).toString().trim(),
     );
     const createdOrders: number[] = [];
@@ -2473,29 +2473,31 @@ describe.skipIf(!url || !token)('sales API', () => {
       expect(cat.status).toBe(200);
       expect((cat.json.products as { id: number }[]).some((p) => p.id === hiddenId)).toBe(false);
       const ids = await call('products/ids');
-      expect((ids.json.ids as number[]).includes(hiddenId)).toBe(false);
+      expect((ids.json as number[]).includes(hiddenId)).toBe(false);
 
       // Destination tax applies shipping country rate when shoptill_destination_tax = 'yes'.
       wp('option', 'update', 'shoptill_destination_tax', 'yes');
-      const zzDueRes = await call(
+      const deAddr = { address_1: '1 Test', city: 'Berlin', state: '', postcode: '10115', country: 'DE' };
+      const deDueRes = await call(
         'orders/preview',
         {
           lines: [{ product_id: product.id, qty: 1, price: product.price }],
           fulfil: 'deliver',
-          delivery_address: { address_1: '1 Test', city: 'Zed', state: '', postcode: '1000', country: 'ZZ' },
+          delivery_address: deAddr,
+          ship_to: deAddr,
         },
         undefined,
         admin,
       );
-      expect(zzDueRes.status).toBe(200);
+      expect(deDueRes.status).toBe(200);
 
       const locCheck = wp(
         'eval',
-        `$loc = \\ShopTill\\Orders::tax_location(array('fulfil' => 'deliver', 'delivery_address' => array('country' => 'ZZ', 'city' => 'Zed'))); echo $loc['country'];`,
+        `$loc = \\ShopTill\\Orders::tax_location(array('fulfil' => 'deliver', 'delivery_address' => array('country' => 'DE', 'city' => 'Berlin'))); echo $loc['country'];`,
       ).toString().trim();
-      expect(locCheck).toBe('ZZ');
+      expect(locCheck).toBe('DE');
 
-      // shoptill_tax_location filter overrides resolved tax location cleanly.
+      // shoptill_destination_tax applies destination VAT breakdown onto delivered orders.
       const filteredOrder = await call(
         'orders',
         {
@@ -2503,8 +2505,9 @@ describe.skipIf(!url || !token)('sales API', () => {
           register_id: register,
           lines: [{ product_id: product.id, qty: 1, price: product.price }],
           fulfil: 'deliver',
-          delivery_address: { address_1: '1 Test', city: 'Zed', state: '', postcode: '1000', country: 'ZZ' },
-          payments: [{ method: 'cash', amount: round2(zzDueRes.json.total) }],
+          delivery_address: deAddr,
+          ship_to: deAddr,
+          payments: [{ method: 'cash', amount: round2(deDueRes.json.total) }],
         },
         undefined,
         admin,
@@ -2512,16 +2515,16 @@ describe.skipIf(!url || !token)('sales API', () => {
       expect(filteredOrder.status).toBe(200);
       createdOrders.push(filteredOrder.json.id);
       const breakdown = filteredOrder.json.fiscal.tax_breakdown as { label: string }[];
-      expect(breakdown.some((r) => r.label === 'ZZ VAT')).toBe(true);
+      expect(breakdown.some((r) => r.label === 'DE VAT')).toBe(true);
 
       // shoptill_tax_location filter overrides resolved tax location cleanly even with destination_tax disabled.
       wp('option', 'update', 'shoptill_destination_tax', 'no');
       await withPlugin(
-        `add_filter('shoptill_tax_location', function () { return array('country' => 'ZZ', 'state' => '', 'postcode' => '', 'city' => 'FilterCity'); });`,
+        `add_filter('shoptill_tax_location', function () { return array('country' => 'DE', 'state' => '', 'postcode' => '', 'city' => 'Berlin'); });`,
         async () => {
           const overridePreview = await call('orders/preview', { lines: [{ product_id: product.id, qty: 1, price: product.price }] }, undefined, admin);
           expect(overridePreview.status).toBe(200);
-          expect((overridePreview.json.taxes as { label: string }[]).some((t) => t.label === 'ZZ VAT')).toBe(true);
+          expect((overridePreview.json.taxes as { label: string }[]).some((t) => t.label === 'DE VAT')).toBe(true);
         },
       );
     } finally {

@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals';
-import { bytesToBase64, type PrinterError, type PrintTransport } from './types';
+import { bytesToBase64, normalizeTransportUrl, type PrinterError, type PrintTransport } from './types';
 
 let bridgeUrl = '';
 const connected = signal(false);
@@ -7,10 +7,10 @@ const name = signal<string | null>(null);
 const error = signal<PrinterError | null>(null);
 
 function normalizeBridgeUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return 'http://127.0.0.1:9191/print';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `http://127.0.0.1:${trimmed.replace(/[^0-9]/g, '') || '9191'}/print`;
+  return normalizeTransportUrl(raw, '/print', 'http', {
+    emptyFallback: 'http://127.0.0.1:9191/print',
+    formatHost: (v) => `127.0.0.1:${v.replace(/[^0-9]/g, '') || '9191'}`,
+  });
 }
 
 export const bridgeTransport: PrintTransport = {

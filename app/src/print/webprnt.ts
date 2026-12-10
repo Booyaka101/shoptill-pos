@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals';
-import { bytesToBase64, type PrinterError, type PrintTransport } from './types';
+import { bytesToBase64, normalizeTransportUrl, type PrinterError, type PrintTransport } from './types';
 
 let endpointUrl = '';
 const connected = signal(false);
@@ -7,10 +7,7 @@ const name = signal<string | null>(null);
 const error = signal<PrinterError | null>(null);
 
 function normalizeWebPrntUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}/StarWebPRNT/SendMessage`;
+  return normalizeTransportUrl(raw, '/StarWebPRNT/SendMessage');
 }
 
 export const webPrntTransport: PrintTransport = {

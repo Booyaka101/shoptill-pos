@@ -1520,8 +1520,14 @@ final class Orders {
 		if ( Settings::flag( 'destination_tax' ) ) {
 			$fulfil = isset( $payload['fulfil'] ) ? sanitize_key( Plugin::text( $payload['fulfil'] ) ) : ( $order instanceof \WC_Abstract_Order ? (string) $order->get_meta( self::META_FULFIL ) : '' );
 			if ( 'deliver' === $fulfil ) {
-				if ( ! empty( $payload['delivery_address'] ) && is_array( $payload['delivery_address'] ) && ! empty( $payload['delivery_address']['country'] ) ) {
-					$addr     = $payload['delivery_address'];
+				$addr = null;
+				foreach ( array( 'ship_to', 'delivery_address' ) as $addr_key ) {
+					if ( ! empty( $payload[ $addr_key ] ) && is_array( $payload[ $addr_key ] ) && ! empty( $payload[ $addr_key ]['country'] ) ) {
+						$addr = $payload[ $addr_key ];
+						break;
+					}
+				}
+				if ( null !== $addr ) {
 					$location = array(
 						'country'  => sanitize_text_field( Plugin::text( $addr['country'] ?? '' ) ),
 						'state'    => sanitize_text_field( Plugin::text( $addr['state'] ?? '' ) ),
