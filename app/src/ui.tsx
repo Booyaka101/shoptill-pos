@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { createPortal } from 'preact/compat';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { listenForScans, SCAN_GAP } from './barcode';
 import { uid } from './cart';
 import { getKv, setKv } from './db';
@@ -13,7 +13,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
   const ref = useRef<HTMLDivElement>(null);
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
       const modals = document.querySelectorAll('.modal');
@@ -79,6 +79,8 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
   }
   const onChange = useRef(props.onChange);
   onChange.current = props.onChange;
+  const onEnter = useRef(props.onEnter);
+  onEnter.current = props.onEnter;
 
   const press = (k: string) => {
     const cents = fresh.current && k !== '⌫' ? '' : value.current;
@@ -104,7 +106,7 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
 
   // The button last tapped, which leaves Enter to the keypad; one tabbed to takes Enter as its own press.
   const tapped = useRef<Element | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onPointer = (e: PointerEvent) => {
       tapped.current = e.target instanceof Element ? e.target.closest('button, a') : null;
     };
@@ -124,7 +126,7 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
         // Also stops Enter from re-clicking whichever keypad button has focus.
         e.preventDefault();
         // What was typed, which may not have rendered yet.
-        props.onEnter(value.current);
+        onEnter.current(value.current);
       }
     };
     window.addEventListener('pointerdown', onPointer, true);
@@ -133,7 +135,7 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
       window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onKey);
     };
-  });
+  }, []);
   return (
     <div class="keypad" ref={pad}>
       {KEYS.map((k) => (

@@ -731,6 +731,7 @@ test('Enter on the keypad takes what was typed, however fast', async ({ page }) 
   await tile(page, 'Long black').click();
   await tile(page, 'Long black').click();
   await cart(page).getByRole('button', { name: /^Charge/ }).click();
+  await expect(modal(page).locator('.keypad')).toBeVisible();
   // Too few keys to be a scan, too fast for a render between them, as a macro key sends them.
   await page.keyboard.type('500');
   await page.keyboard.press('Enter');
