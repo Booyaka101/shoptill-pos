@@ -12,7 +12,7 @@
  * Text Domain:       shoptill
  * Domain Path:       /languages
  * WC requires at least: 8.0
- * WC tested up to:   11.1
+ * WC tested up to:   11.2
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -49,6 +49,7 @@ add_action(
 add_action(
 	'plugins_loaded',
 	static function () {
+		load_plugin_textdomain( 'shoptill', false, dirname( plugin_basename( __FILE__ ) ) . '/languages' );
 		// Tokens outlive WooCommerce being switched off, and must stay confined to the till's API while it is.
 		ShopTill\Auth::init();
 		if ( class_exists( 'WooCommerce' ) ) {

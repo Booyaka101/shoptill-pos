@@ -7,6 +7,7 @@ import { Spinner } from '../ui';
 export function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const usernameEdited = useRef(false);
@@ -44,11 +45,28 @@ export function Login() {
           Username or email
           <input value={username} onInput={(e) => { usernameEdited.current = true; setUsername(e.currentTarget.value); }} autocomplete="username" autofocus required />
         </label>
-        <label>
-          Password
-          <input type="password" value={password} onInput={(e) => setPassword(e.currentTarget.value)} autocomplete="current-password" required />
-        </label>
-        {error && <p class="error">{error}</p>}
+        <div class="field">
+          <label for="login-password">Password</label>
+          <div class="password-field">
+            <input
+              id="login-password"
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              onInput={(e) => setPassword(e.currentTarget.value)}
+              autocomplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? 'Hide characters' : 'Show characters'}
+              aria-pressed={showPassword}
+            >
+              {showPassword ? 'Hide' : 'Show'}
+            </button>
+          </div>
+        </div>
+        {error && <p class="error" role="alert">{error}</p>}
         <button class="primary big" disabled={busy}>
           {busy ? <Spinner /> : 'Sign in'}
         </button>

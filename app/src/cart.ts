@@ -1,4 +1,4 @@
-import { calculate, distributeDiscount, type TaxConfig, type Totals } from './totals';
+import { calculate, distributeDiscount, phpRound, type TaxConfig, type Totals } from './totals';
 import type { Customer, Product, ShipTo } from './api';
 
 export interface CartLine {
@@ -90,10 +90,8 @@ export function effectiveDiscounts(cart: Cart, decimals: number): number[] {
       cart.cartDiscount.type === 'percent' ? (base * Math.min(100, cart.cartDiscount.value)) / 100 : cart.cartDiscount.value;
     shares = distributeDiscount(afterOwn, target, decimals);
   }
-  return cart.lines.map((l, i) => round(l.discount + shares[i], decimals));
+  return cart.lines.map((l, i) => phpRound(l.discount + shares[i], decimals));
 }
-
-const round = (v: number, dp: number) => Math.round((v + Number.EPSILON) * 10 ** dp) / 10 ** dp;
 
 export function totals(cart: Cart, tax: TaxConfig): Totals {
   const discounts = effectiveDiscounts(cart, tax.price_decimals);

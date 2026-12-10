@@ -1,10 +1,11 @@
 // Drives the built till at /pos against the dev shop: a full online sale, a refund, and an offline
 // sale that syncs once the connection comes back.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { editProduct, wp } from '../wp';
 
-const adminToken = process.env.SHOPTILL_ADMIN_TOKEN ?? readFileSync(new URL('../../../dev/.admintoken', import.meta.url), 'utf8').trim();
+const tokenFile = new URL('../../../dev/.admintoken', import.meta.url);
+const adminToken = process.env.SHOPTILL_ADMIN_TOKEN ?? (existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() : '');
 
 async function rest(request: APIRequestContext, path: string) {
   const res = await request.get(`/wp-json/shoptill/v1/${path}`, { headers: { Authorization: `Basic ${adminToken}` } });
@@ -33,7 +34,6 @@ let orderNumber = '';
 test.describe.configure({ mode: 'serial' });
 
 test('the device remembers who signed in last, and the charge button carries the total', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
   // The money button says what it will charge, so the eye never leaves it.
   await tile(page, 'Long black').click();
@@ -93,7 +93,6 @@ test('kiosk mode locks the device to being a till and survives a reload', async 
 });
 
 test('the device takes the shop\u2019s colours and tile size, and tiles count what is on the sale', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
 
   // A tile counts what is rung up on it, so the grid answers without opening the cart.
@@ -133,7 +132,6 @@ test('the device takes the shop\u2019s colours and tile size, and tiles count wh
 });
 
 test('the sale reads at a glance: thumbnails, larger text, true black, and / goes to the search', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
 
   // The line carries the product's photo, so a long sale scans at a glance.
@@ -173,7 +171,6 @@ test('the sale reads at a glance: thumbnails, larger text, true black, and / goe
 });
 
 test('the sale panel drags wider and the products make room for it, remembered on the device', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
 
   const width = () => page.evaluate(() => document.getElementById('cart')!.offsetWidth);
@@ -203,7 +200,6 @@ test('the sale panel drags wider and the products make room for it, remembered o
 });
 
 test('the keys reach the grid, and the Recent chip holds what this device sells', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
 
   // Down from the search walks the grid; Enter on a tile rings it up. Typed at
@@ -238,7 +234,6 @@ test('the keys reach the grid, and the Recent chip holds what this device sells'
 });
 
 test('custom items come again, the line editor previews, and what leaves comes back', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
 
   // A custom item is offered again as a one-tap chip.
@@ -282,7 +277,6 @@ test('custom items come again, the line editor previews, and what leaves comes b
 });
 
 test('a custom colour and solid panels are the device\u2019s, kept over a reload', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
 
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -309,7 +303,6 @@ test('a custom colour and solid panels are the device\u2019s, kept over a reload
 });
 
 test('cashier rings up a mixed sale with a coupon and a split payment', async ({ page, request }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'cashier', 'cashier-pass');
 
   await tile(page, 'Flat white').click();
@@ -448,7 +441,6 @@ test('admin refunds an item and restocks it', async ({ page, request }) => {
 });
 
 test('refunds: every item in one tap, a hold that keeps counting, and the list says just now', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'admin', 'admin');
 
   // A three-of-one sale, paid exactly.
@@ -621,7 +613,6 @@ test('the keypad replaces the suggested amount, a scan leaves it alone, and a do
 });
 
 test('a regular takes it now and pays later at the till', async ({ page, request }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'cashier', 'cashier-pass');
   await tile(page, 'Long black').click();
   await cart(page).getByRole('button', { name: '+ Customer' }).click();
@@ -629,6 +620,8 @@ test('a regular takes it now and pays later at the till', async ({ page, request
   await modal(page).getByRole('button', { name: /jo@example\.com/ }).click();
   await cart(page).getByRole('button', { name: /^Charge/ }).click();
   await modal(page).getByRole('button', { name: 'Pay later' }).click();
+  await expect(modal(page)).toContainText("Put $4.66 on Jo's account?");
+  await modal(page).getByRole('button', { name: 'Put on account' }).click();
 
   const done = modal(page);
   await expect(done.locator('.change')).toContainText('To pay later $4.66');
@@ -704,7 +697,6 @@ test('tapping the Quantity caption leaves the quantity alone', async ({ page }) 
 });
 
 test('a mistyped price is refused, and a sale emptied of its lines can still be cleared', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   // Price changes and discounts are staff work now, so this runs signed in as staff.
   await signIn(page, 'admin', 'admin');
   await tile(page, 'Long black').click();
@@ -735,7 +727,6 @@ test('a mistyped price is refused, and a sale emptied of its lines can still be 
 });
 
 test('Enter on the keypad takes what was typed, however fast', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await signIn(page, 'cashier', 'cashier-pass');
   await tile(page, 'Long black').click();
   await tile(page, 'Long black').click();
@@ -745,6 +736,9 @@ test('Enter on the keypad takes what was typed, however fast', async ({ page }) 
   await page.keyboard.press('Enter');
   await expect(modal(page)).toContainText(/Cash\s*\$5\.00/);
   await modal(page).getByRole('button', { name: 'Close' }).click();
+  await expect(modal(page)).toContainText('Discard payments?');
+  await modal(page).getByRole('button', { name: 'Close checkout' }).click();
+  await expect(page.locator('.modal')).toHaveCount(0);
 });
 
 test('pinned products open the till, and a search still finds the rest', async ({ page, request }) => {
@@ -1256,7 +1250,7 @@ test('a reprint from order history says it is a copy, and a gift receipt leaves 
 
 test('a customer is edited from the till, and their address is where a delivery goes', async ({ page }) => {
   const email = `robin-${Date.now()}@example.com`;
-  await signIn(page, 'cashier', 'cashier-pass');
+  await signIn(page, 'admin', 'admin');
   try {
     await tile(page, 'Long black').click();
     await cart(page).getByRole('button', { name: '+ Customer' }).click();
@@ -1268,7 +1262,7 @@ test('a customer is edited from the till, and their address is where a delivery 
     await modal(page).getByRole('button', { name: 'Details' }).click();
     await expect(modal(page)).toContainText('0 orders');
     await modal(page).getByRole('button', { name: 'Edit' }).click();
-    await expect(modal(page).getByLabel('Email')).not.toBeEditable();
+    await expect(modal(page).getByLabel('Email')).toBeEditable();
     await modal(page).getByLabel('Phone').fill('0113 496 0999');
     await modal(page).locator('summary', { hasText: 'Address' }).click();
     await modal(page).getByLabel('Street', { exact: true }).fill('1 High St');
@@ -1396,7 +1390,6 @@ test('a delivery charge goes on the sale, its receipt and the order', async ({ p
 });
 
 test('a phone carries the sale in a sheet and charges from it', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   await page.setViewportSize({ width: 360, height: 740 });
   await signIn(page, 'cashier', 'cashier-pass');
 

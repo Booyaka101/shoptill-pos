@@ -1,8 +1,8 @@
 === ShopTill POS for WooCommerce ===
 Contributors: booyaka101
-Tags: point of sale, pos, woocommerce, retail, till, offline
+Tags: point of sale, pos, woocommerce, retail, offline
 Requires at least: 6.2
-Tested up to: 6.7
+Tested up to: 6.8
 Requires PHP: 7.4
 Stable tag: 0.10.1
 License: GPLv2 or later
@@ -16,12 +16,12 @@ ShopTill is a till for shops that already run on WooCommerce. Every sale is a no
 
 **The till itself**
 
-* Product grid with categories, search by name, SKU or barcode, variation picker, stock badges, pinned items, a Recent chip of what this device last sold, and a count on each tile of what's already on the sale — all reachable from the keyboard too
+* Product grid with categories, search by name, SKU or barcode, variation picker, stock badges, pinned items, a Recent chip of what this device last sold, and a count on each tile of what's already on the sale, all reachable from the keyboard too
 * Barcode scanning with any keyboard-wedge scanner or the phone camera
 * Split payments across cash, card, bank transfer and more
 * Offline: the catalogue lives on the device and sales queue until the connection returns, applied exactly once
 * Receipts on 80mm or 58mm thermal paper (direct to a USB printer, or through the browser's print dialog) or A4, and by email
-* Refunds by item or amount — the whole order in one tap — with web orders paid off at the till and sales on account
+* Refunds by item or amount (the whole order in one tap), with web orders paid off at the till and sales on account
 * Collect or deliver later, with delivery charges taxed like the sale
 * Tips on the charge screen as preset percentages
 * End-of-day report per register: takings by method, tax, discounts, refunds, expected cash, cost of goods and profit (with a cost-of-goods plugin active)
@@ -39,7 +39,11 @@ ShopTill is a till for shops that already run on WooCommerce. Every sale is a no
 * Prices, stock and costs editable from the till by staff who may edit products
 * Costs read from and written to "Cost of Goods for WooCommerce" (WPFactory) or "WooCommerce Cost of Goods" (SkyVerge), frozen at sale time for late-syncing sales
 * The API is scoped: a till's token works for the ShopTill API only, not the rest of WordPress
-* Translatable: 155 strings in the pot file, ready for your language
+* Translatable: 167 strings in the pot file, ready for your language
+
+**Source code and build**
+
+The unminified Preact and TypeScript source for the bundled till application in `app/` is published at [https://github.com/Booyaka101/shoptill-pos](https://github.com/Booyaka101/shoptill-pos). To rebuild the bundle from source: `cd app && npm ci && npm run build`.
 
 == Installation ==
 
@@ -74,7 +78,11 @@ Connect a USB thermal printer under Settings in the till (Chrome or Edge), and r
 
 = How much does it cost? =
 
-Nothing. This is the free core. A pro add-on with cost-of-goods analytics, timeclock and priority support is planned.
+Nothing. This is the free core (including cost-of-goods tracking and ex-tax margin reporting). A pro add-on with direct card terminal integrations, LAN/cloud printing, fast multi-cashier PIN switching, customer-facing display, and priority support is planned.
+
+= Does it cover EU fiscalization laws (TSE, NF525, RT, RKSV)? =
+
+No. ShopTill relies on WooCommerce's native tax engine and order records and is not a certified fiscal cash register under country-specific hardware or cryptographic signing mandates (such as German TSE/KassenSichV, French NF525, Italian RT, or Austrian RKSV).
 
 == Changelog ==
 
@@ -90,12 +98,12 @@ Nothing. This is the free core. A pro add-on with cost-of-goods analytics, timec
 
 * Refunds: an All items button for the whole-order return, steppers that keep counting under a held press, and a plain note when a payout is capped by an earlier amount refund.
 * Order times read the way a counter does: just now, minutes ago, the time today.
-* The quantity steppers (line editor and refunds) share one part now, and the held press truly repeats — each step builds on the last.
+* The quantity steppers (line editor and refunds) share one part now, and the held press truly repeats: each step builds on the last.
 
 = 0.9.0 =
 
 * The keys reach the grid: down from the search walks the tiles, arrows move between them, Enter rings one up.
-* A Recent chip holds what this device actually sells, freshest first — no searching for the third coffee of the morning.
+* A Recent chip holds what this device actually sells, freshest first, with no searching for the third coffee of the morning.
 * Custom items come again as one-tap chips; the line editor previews its total while you type, and its steppers repeat under a held press.
 * Clearing the sale or removing a line is one tap with a moment of Undo, instead of a confirm in the way.
 * The accent colour can be the shop's own hex, not just a preset, and panels can be solid instead of glass for older screens.
@@ -108,7 +116,7 @@ Nothing. This is the free core. A pro add-on with cost-of-goods analytics, timec
 
 = 0.7.0 =
 
-* The till's look, its way: five accent colours, compact or comfortable product tiles, and a sale chime — all per device, in Settings.
+* The till's look, its way: five accent colours, compact or comfortable product tiles, and a sale chime, all per device, in Settings.
 * Product tiles show how many are already on the sale, so a glance at the grid says what's rung up.
 
 = 0.6.0 =

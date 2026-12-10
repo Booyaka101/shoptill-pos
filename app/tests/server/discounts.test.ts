@@ -6,9 +6,10 @@ describe.skipIf(!process.env.SHOPTILL_URL)('manual discounts after coupon edits'
     const classes = JSON.parse(wp('eval', `echo wp_json_encode(array(
       apply_filters('woocommerce_order_class', 'Custom_Order', 'shop_order', 1),
       is_a(apply_filters('woocommerce_order_class', 'WC_Order_Refund', 'shop_order_refund', 1), 'WC_Order_Refund', true),
+      is_subclass_of(apply_filters('woocommerce_order_class', 'Automattic\\\\WooCommerce\\\\Admin\\\\Overrides\\\\Order', 'shop_order', 1), 'Automattic\\\\WooCommerce\\\\Admin\\\\Overrides\\\\Order'),
       is_subclass_of(apply_filters('woocommerce_order_class', '\\\\Automattic\\\\WooCommerce\\\\Admin\\\\Overrides\\\\Order', 'shop_order', 1), '\\\\Automattic\\\\WooCommerce\\\\Admin\\\\Overrides\\\\Order')
     ));`).toString());
-    expect(classes).toEqual(['Custom_Order', true, true]);
+    expect(classes).toEqual(['Custom_Order', true, true, true]);
   });
 
   it.each([

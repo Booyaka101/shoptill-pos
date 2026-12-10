@@ -22,18 +22,20 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Orders {
 
-	const META_CLIENT_ID = '_shoptill_client_id';
-	const META_PAYMENTS  = '_shoptill_payments';
-	const META_PAID_DAY  = '_shoptill_paid_day';
-	const META_REGISTER  = '_shoptill_register';
-	const META_CASHIER   = '_shoptill_cashier';
-	const META_REFUND_BY = '_shoptill_refund_method';
-	const META_OFF_OWED  = '_shoptill_off_owed';
-	const META_OFFLINE   = '_shoptill_offline';
-	const META_REQUESTS  = '_shoptill_requests';
-	const META_REQUEST   = '_shoptill_request';
-	const META_ATTEMPT   = '_shoptill_attempt';
-	const META_FULFIL    = '_shoptill_fulfil';
+	const META_CLIENT_ID    = '_shoptill_client_id';
+	const META_PAYMENTS     = '_shoptill_payments';
+	const META_PAID_DAY     = '_shoptill_paid_day';
+	const META_REGISTER     = '_shoptill_register';
+	const META_CASHIER      = '_shoptill_cashier';
+	const META_REFUND_BY    = '_shoptill_refund_method';
+	const META_OFF_OWED     = '_shoptill_off_owed';
+	const META_OFFLINE      = '_shoptill_offline';
+	const META_REQUESTS     = '_shoptill_requests';
+	const META_REQUEST      = '_shoptill_request';
+	const META_ATTEMPT      = '_shoptill_attempt';
+	const META_FULFIL       = '_shoptill_fulfil';
+	const META_TIP          = '_shoptill_tip';
+	const META_NEEDS_REVIEW = '_shoptill_needs_review';
 
 	// What a web order goes through while it is packed and handed over.
 	const FULFIL_STATUSES = array( 'processing', 'on-hold', 'completed' );
@@ -72,7 +74,12 @@ final class Orders {
 		$coupons   = array();
 		foreach ( self::coupon_codes( $payload ) as $code ) {
 			$coupon = new WC_Coupon( $code );
-			$result = $coupon->get_id() ? $discounts->apply_coupon( $coupon ) : new WP_Error( 'invalid_coupon', sprintf( __( 'Coupon "%s" does not exist.', 'shoptill' ), $code ) );
+			if ( $coupon->get_id() ) {
+				$result = $discounts->apply_coupon( $coupon );
+			} else {
+				/* translators: %s: coupon code */
+				$result = new WP_Error( 'invalid_coupon', sprintf( __( 'Coupon "%s" does not exist.', 'shoptill' ), $code ) );
+			}
 			if ( is_wp_error( $result ) ) {
 				return new WP_Error( 'shoptill_coupon', wp_strip_all_tags( $result->get_error_message() ), array( 'status' => 422, 'code' => $code ) );
 			}
@@ -149,13 +156,12 @@ final class Orders {
 			'shoptill_' . md5( $client_id ),
 			static function () use ( $client_id, $payload ) {
 				$existing = self::find_by_client_id( $client_id );
-				if ( $existing && ! $existing->has_status( 'pending' ) ) {
+				if ( $existing ) {
 					return $existing;
 				}
-				// A try that died after the order's first save left it pending, holding any coupon uses. One that died
-				// in its last save left it pending on the legacy store, and without its client_id on HPOS.
-				$dead = $existing ? $existing : self::find_by_client_id( $client_id, self::META_ATTEMPT );
-				if ( $dead ) {
+				// A try that died after the order's first save left it pending with META_ATTEMPT and no META_CLIENT_ID.
+				$dead = self::find_by_client_id( $client_id, self::META_ATTEMPT, 'pending' );
+				if ( $dead && $dead->has_status( 'pending' ) && ! $dead->get_meta( self::META_CLIENT_ID ) ) {
 					self::discard( $dead );
 				}
 				$create = static function () use ( $client_id, $payload ) {
@@ -176,12 +182,14 @@ final class Orders {
 		global $wpdb;
 		// Named locks are server-wide, and other sites may share the database server.
 		$name = substr( $wpdb->prefix . $name, 0, 64 );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory MySQL session lock.
 		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $name ) ) ) {
 			return new WP_Error( 'shoptill_in_progress', $busy ? $busy : __( 'Another till is saving this right now. Try again in a moment.', 'shoptill' ), array( 'status' => 409 ) );
 		}
 		try {
 			return $fn();
 		} finally {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory MySQL session lock.
 			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) );
 		}
 	}
@@ -228,7 +236,8 @@ final class Orders {
 	 */
 	public static function tolerance( WC_Order $order ) {
 		$decimals = wc_get_price_decimals();
-		return round( ( count( $order->get_items() ) + 1 ) * pow( 10, -$decimals ), $decimals );
+		$tol      = round( ( count( $order->get_items() ) + 1 ) * pow( 10, -$decimals ), $decimals );
+		return 0 === $decimals ? min( 1.0, $tol ) : $tol;
 	}
 
 	/**
@@ -406,7 +415,7 @@ final class Orders {
 	private static function settle( WC_Order $order, $note ) {
 		$order->set_date_paid( time() );
 		// A web order goes on to be packed or collected, as it would once its gateway had been paid.
-		$status = Plugin::is_pos_order( $order ) ? self::paid_status( $order ) : apply_filters( 'woocommerce_payment_complete_order_status', $order->needs_processing() ? 'processing' : 'completed', $order->get_id(), $order );
+		$status = Plugin::is_pos_order( $order ) ? self::paid_status( $order ) : apply_filters( 'woocommerce_payment_complete_order_status', $order->needs_processing() ? 'processing' : 'completed', $order->get_id(), $order ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core WooCommerce hook.
 		$order->set_status( $status, $note );
 		$order->save();
 	}
@@ -457,11 +466,13 @@ final class Orders {
 		if ( isset( $payload['tip'] ) && ( ! is_numeric( $payload['tip'] ) || ! is_finite( (float) $payload['tip'] ) || $payload['tip'] < 0 ) ) {
 			return new WP_Error( 'shoptill_tip', __( 'The tip must be a number, zero or more.', 'shoptill' ), array( 'status' => 422 ) );
 		}
-		$sent_at    = isset( $payload['created_at'] ) ? (int) $payload['created_at'] : 0;
-		$created_at = $sent_at && $sent_at <= time() && $sent_at > time() - 30 * DAY_IN_SECONDS ? $sent_at : 0;
-		// The customer has already gone, so whatever changed in the shop since is noted rather than refused.
-		$late     = $sent_at && $sent_at < time() - self::LATE_AFTER;
-		$problems = array();
+		$sent_at      = isset( $payload['created_at'] ) ? (int) $payload['created_at'] : 0;
+		$created_at   = $sent_at && $sent_at <= time() && $sent_at > time() - 30 * DAY_IN_SECONDS ? $sent_at : 0;
+		// Clock-drift (>120s) and explicit offline flag both grant sync leniency, while live RBAC stays strict.
+		$late         = $sent_at && $sent_at < time() - self::LATE_AFTER;
+		$offline      = $late || ! empty( $payload['offline'] );
+		$needs_review = false;
+		$problems     = array();
 		if ( $late && ! $created_at ) {
 			/* translators: %s: date the sale was made */
 			$problems[] = sprintf( __( 'Made on %s, more than 30 days before it synced, so it is dated today.', 'shoptill' ), wp_date( get_option( 'date_format' ), $sent_at ) );
@@ -470,7 +481,7 @@ final class Orders {
 		$register_id = isset( $payload['register_id'] ) ? Plugin::text( $payload['register_id'] ) : '';
 		$register    = Settings::register( $register_id );
 		if ( ! $register ) {
-			if ( ! $late ) {
+			if ( ! $offline ) {
 				return new WP_Error( 'shoptill_register', __( 'Unknown register.', 'shoptill' ), array( 'status' => 422 ) );
 			}
 			$register   = array(
@@ -480,13 +491,24 @@ final class Orders {
 			);
 			$problems[] = __( 'The register this sale was taken on has since been removed.', 'shoptill' );
 		}
+		if ( $created_at ) {
+			$sale_day = wp_date( 'Y-m-d', $created_at );
+			if ( $sale_day !== wp_date( 'Y-m-d' ) && self::register_day_closed( $sale_day, $register['id'] ) ) {
+				$created_at = 0;
+				$problems[] = sprintf(
+					/* translators: %s: date the sale was made */
+					__( 'Made on %s after that register day was closed, so it is dated today.', 'shoptill' ),
+					wp_date( get_option( 'date_format' ), $sent_at )
+				);
+			}
+		}
 
-		$payments = self::sanitize_payments( isset( $payload['payments'] ) ? (array) $payload['payments'] : array(), $late );
+		$payments = self::sanitize_payments( isset( $payload['payments'] ) ? (array) $payload['payments'] : array(), $offline );
 		if ( is_wp_error( $payments ) ) {
 			return $payments;
 		}
 
-		$items = self::build_items( isset( $payload['lines'] ) ? (array) $payload['lines'] : array(), $late, $problems );
+		$items = self::build_items( isset( $payload['lines'] ) ? (array) $payload['lines'] : array(), $offline, $problems, $needs_review );
 		if ( is_wp_error( $items ) ) {
 			return $items;
 		}
@@ -498,7 +520,7 @@ final class Orders {
 			return new WP_Error( 'shoptill_delivery_charge', __( 'The delivery charge must be an amount.', 'shoptill' ), array( 'status' => 422 ) );
 		}
 		if ( $charge && ( is_wp_error( $fulfil ) || 'deliver' !== $fulfil[0] ) ) {
-			if ( ! $late ) {
+			if ( ! $offline ) {
 				return new WP_Error( 'shoptill_delivery_charge', __( 'A delivery charge needs the sale marked for delivery.', 'shoptill' ), array( 'status' => 422 ) );
 			}
 			$problems[] = sprintf(
@@ -508,7 +530,7 @@ final class Orders {
 			);
 			$charge = 0.0;
 		}
-		if ( is_wp_error( $fulfil ) && ! $late ) {
+		if ( is_wp_error( $fulfil ) && ! $offline ) {
 			return $fulfil;
 		} elseif ( is_wp_error( $fulfil ) ) {
 			/* translators: %s: what was wrong with the delivery details */
@@ -522,7 +544,7 @@ final class Orders {
 		$order->set_currency( get_woocommerce_currency() );
 		self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
 		$order->update_meta_data( self::META_REGISTER, $register );
-		$order->update_meta_data( self::META_CASHIER, self::cashier_id( $payload, $problems ) );
+		$order->update_meta_data( self::META_CASHIER, self::cashier_id( $payload, $problems, $late ) );
 		// A note for staff only goes with the order's notes, off the receipt and the customer's emails.
 		$staff_note = ! empty( $payload['note_private'] ) && ! empty( $payload['note'] ) ? sanitize_textarea_field( Plugin::text( $payload['note'] ) ) : '';
 		if ( ! empty( $payload['note'] ) && ! $staff_note ) {
@@ -531,7 +553,7 @@ final class Orders {
 		if ( $created_at ) {
 			$order->set_date_created( $created_at );
 		}
-		if ( $late ) {
+		if ( $offline ) {
 			$order->update_meta_data( self::META_OFFLINE, 'yes' );
 		}
 
@@ -541,12 +563,16 @@ final class Orders {
 		}
 		// The charge screen adds the gratuity after tax, so it must stay tax-free here too.
 		if ( ! empty( $payload['tip'] ) && is_numeric( $payload['tip'] ) && $payload['tip'] > 0 ) {
-			$tip = new \WC_Order_Item_Fee();
-			$tip->set_name( __( 'Tip', 'shoptill' ) );
-			$tip->set_amount( (float) $payload['tip'] );
-			$tip->set_total( (float) $payload['tip'] );
-			$tip->set_tax_status( 'none' );
-			$order->add_item( $tip );
+			$tip_amount = round( (float) $payload['tip'], wc_get_price_decimals() );
+			if ( $tip_amount > 0 ) {
+				$tip = new \WC_Order_Item_Fee();
+				$tip->set_name( __( 'Tip', 'shoptill' ) );
+				$tip->set_amount( $tip_amount );
+				$tip->set_total( $tip_amount );
+				$tip->set_tax_status( 'none' );
+				$tip->update_meta_data( self::META_TIP, 'yes' );
+				$order->add_item( $tip );
+			}
 		}
 
 		if ( $charge ) {
@@ -565,7 +591,7 @@ final class Orders {
 			if ( ! is_wp_error( $applied ) ) {
 				continue;
 			}
-			if ( ! $late ) {
+			if ( ! $offline ) {
 				self::discard( $order );
 				return new WP_Error( 'shoptill_coupon', wp_strip_all_tags( $applied->get_error_message() ), array( 'status' => 422, 'code' => $code ) );
 			}
@@ -587,7 +613,7 @@ final class Orders {
 		// Coupons priced offline, or while the shop couldn't be asked, can come to something else by now. The
 		// customer paid what the till showed, so the difference is noted rather than the sale refused.
 		$drifted = self::coupon_codes( $payload ) && isset( $payload['expected_total'] ) && abs( self::number( $payload['expected_total'] ) - ( $due - $shortfall ) ) <= $tolerance;
-		$lenient = $late || $drifted;
+		$lenient = $offline || $drifted;
 		if ( $shortfall > $tolerance && $pay_later ) {
 			$on_hold = true;
 			/* translators: %s: amount */
@@ -597,6 +623,7 @@ final class Orders {
 				self::discard( $order );
 				return new WP_Error(
 					'shoptill_underpaid',
+					/* translators: 1: payments, 2: order total */
 					sprintf( __( 'Payments (%1$s) do not cover the order total (%2$s).', 'shoptill' ), wc_format_decimal( $due - $shortfall, $decimals ), wc_format_decimal( $due, $decimals ) ),
 					array(
 						'status' => 422,
@@ -617,7 +644,7 @@ final class Orders {
 			$problems[] = sprintf( __( 'Payments add up to %s more than the total.', 'shoptill' ), wc_price( -$shortfall ) );
 		}
 
-		if ( isset( $payload['expected_total'] ) && abs( self::number( $payload['expected_total'] ) - $due ) >= 0.005 ) {
+		if ( isset( $payload['expected_total'] ) && abs( self::number( $payload['expected_total'] ) - $due ) >= 0.5 * pow( 10, -$decimals ) ) {
 			$problems[] = sprintf(
 				/* translators: 1: total shown on the till, 2: total WooCommerce calculated */
 				__( 'The till showed a total of %1$s; WooCommerce calculated %2$s.', 'shoptill' ),
@@ -639,6 +666,10 @@ final class Orders {
 		}
 
 		self::set_payments( $order, $payments );
+		if ( $needs_review ) {
+			$on_hold = true;
+			$order->update_meta_data( self::META_NEEDS_REVIEW, 'yes' );
+		}
 		if ( ! $on_hold ) {
 			$order->set_date_paid( $created_at ? $created_at : time() );
 		}
@@ -742,13 +773,22 @@ final class Orders {
 		$order->calculate_totals( false );
 	}
 
+	private static function register_day_closed( $day, $register_id ) {
+		foreach ( (array) get_option( 'shoptill_closes_' . $day, array() ) as $close ) {
+			if ( is_array( $close ) && ( $close['register_id'] ?? '' ) === $register_id ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * A sale queued offline syncs under whoever is signed in by then, so the till says who rang it up.
 	 */
-	private static function cashier_id( array $payload, array &$problems ) {
+	private static function cashier_id( array $payload, array &$problems, $late = false ) {
 		$current = get_current_user_id();
 		$claimed = isset( $payload['cashier_id'] ) ? (int) $payload['cashier_id'] : 0;
-		if ( ! $claimed || $claimed === $current ) {
+		if ( ! $claimed || $claimed === $current || ( ! $late && ! current_user_can( 'manage_woocommerce' ) ) ) {
 			return $current;
 		}
 		$user = get_userdata( $claimed );
@@ -763,7 +803,7 @@ final class Orders {
 	/**
 	 * @return WC_Order_Item_Product[]|WP_Error
 	 */
-	private static function build_items( array $lines, $late = false, array &$problems = array() ) {
+	private static function build_items( array $lines, $offline = false, array &$problems = array(), &$needs_review = false ) {
 		if ( ! $lines ) {
 			return new WP_Error( 'shoptill_empty', __( 'The cart is empty.', 'shoptill' ), array( 'status' => 422 ) );
 		}
@@ -784,6 +824,7 @@ final class Orders {
 			}
 		}
 
+		$decimals    = wc_get_price_decimals();
 		$tax_classes = array_merge( array( '' ), WC_Tax::get_tax_class_slugs() );
 		$items       = array();
 		$stock_use   = array();
@@ -795,10 +836,11 @@ final class Orders {
 		if ( ! $may_price ) {
 			foreach ( $lines as $priced ) {
 				if ( isset( $priced['discount'] ) && self::number( $priced['discount'] ) > 0 ) {
-					if ( ! $late ) {
+					if ( ! $offline ) {
 						return new WP_Error( 'shoptill_price', __( 'Only staff may change prices or give discounts.', 'shoptill' ), array( 'status' => 422 ) );
 					}
-					$problems[] = __( 'A discount was given by an account that may not change prices; the sale is kept as charged.', 'shoptill' );
+					$needs_review = true;
+					$problems[]   = __( 'Needs manager review: a discount was given by an account that may not change prices; the sale is kept on hold.', 'shoptill' );
 					break;
 				}
 			}
@@ -826,12 +868,14 @@ final class Orders {
 			$product = empty( $line['product_id'] ) ? null : wc_get_product( (int) $line['product_id'] );
 			$gone    = ! $product || $product->is_type( 'variable' );
 			if ( ! empty( $line['product_id'] ) && ( $gone || ! Catalog::is_sellable( $product ) ) ) {
-				if ( ! $late ) {
+				if ( ! $offline ) {
+					/* translators: %d: product ID */
 					return new WP_Error( 'shoptill_product', sprintf( __( 'Product %d is not available.', 'shoptill' ), (int) $line['product_id'] ), array( 'status' => 422 ) );
 				}
 				if ( $gone ) {
 					// Sold before it was deleted: keep the line and its money as a custom item.
 					$product = null;
+					/* translators: %d: product ID */
 					$line   += array( 'name' => sprintf( __( 'Product #%d', 'shoptill' ), (int) $line['product_id'] ) );
 					$untaxed = isset( $line['taxable'] ) && ! rest_sanitize_boolean( $line['taxable'] );
 					/* translators: %s: product name */
@@ -852,7 +896,8 @@ final class Orders {
 					$solo[ $product->get_id() ] = array( $product->get_name(), $qty + ( isset( $solo[ $product->get_id() ] ) ? $solo[ $product->get_id() ][1] : 0 ) );
 				}
 
-				$unit     = isset( $line['price'] ) ? max( 0, self::number( $line['price'] ) ) : (float) $product->get_price();
+				$shelf    = (float) $product->get_price();
+				$unit     = isset( $line['price'] ) ? max( 0, self::number( $line['price'] ) ) : $shelf;
 				$subtotal = wc_get_price_excluding_tax(
 					$product,
 					array(
@@ -861,21 +906,26 @@ final class Orders {
 					)
 				);
 				$item->set_product( $product );
-				if ( isset( $line['price'] ) && self::number( $line['price'] ) !== (float) $product->get_price() ) {
-					// price_changed is set by the till only when the price was deliberately changed, so a stale
-					// catalogue (the customer paid what the shelf said) is not mistaken for an override.
-					if ( ! empty( $line['price_changed'] ) && ! $may_price ) {
-						if ( ! $late ) {
+				$diff     = isset( $line['price'] ) ? abs( self::number( $line['price'] ) - $shelf ) : 0.0;
+				$overrode = isset( $line['price'] ) && ( $diff > 0.5 * pow( 10, -$decimals ) || ( ! empty( $line['price_changed'] ) && $diff > 0 ) );
+				if ( $overrode ) {
+					if ( ! $may_price ) {
+						if ( ! $offline ) {
 							return new WP_Error( 'shoptill_price', __( 'Only staff may change item prices.', 'shoptill' ), array( 'status' => 422 ) );
 						}
-						$problems[] = sprintf( __( '%s was sold at a changed price by an account that may not change prices; the sale is kept as charged.', 'shoptill' ), $product->get_name() );
+						$needs_review = true;
+						$problems[]   = sprintf(
+							/* translators: %s: product name */
+							__( 'Needs manager review: %s was sold at a changed price by an account that may not change prices; the sale is kept on hold.', 'shoptill' ),
+							$product->get_name()
+						);
 					}
 					$item->add_meta_data( '_shoptill_price_override', wc_format_decimal( $unit ), true );
 				}
 			} else {
 				$name      = isset( $line['name'] ) ? sanitize_text_field( $line['name'] ) : '';
 				$tax_class = isset( $line['tax_class'] ) ? sanitize_title( Plugin::text( $line['tax_class'] ) ) : '';
-				if ( $late && '' !== $name && ! in_array( $tax_class, $tax_classes, true ) ) {
+				if ( $offline && '' !== $name && ! in_array( $tax_class, $tax_classes, true ) ) {
 					if ( ! $untaxed ) {
 						/* translators: %s: item name */
 						$problems[] = sprintf( __( 'The tax class on %s has since been removed, so it was taxed at the standard rate.', 'shoptill' ), $name );
@@ -904,7 +954,8 @@ final class Orders {
 			if ( Settings::flag( 'allow_oversell', 'yes' ) || $product->backorders_allowed() || ( $product->managing_stock() && $product->get_stock_quantity() - wc_get_held_stock_quantity( $product ) >= $qty ) ) {
 				continue;
 			}
-			if ( ! $late ) {
+			if ( ! $offline ) {
+				/* translators: %s: product name */
 				return new WP_Error( 'shoptill_stock', sprintf( __( 'Not enough stock for %s.', 'shoptill' ), $product->get_name() ), array( 'status' => 422 ) );
 			}
 			/* translators: %s: product name */
@@ -916,7 +967,8 @@ final class Orders {
 			if ( $use[1] < 2 ) {
 				continue;
 			}
-			if ( ! $late ) {
+			if ( ! $offline ) {
+				/* translators: %s: product name */
 				return new WP_Error( 'shoptill_individual', sprintf( __( '%s is sold one at a time.', 'shoptill' ), $use[0] ), array( 'status' => 422 ) );
 			}
 			/* translators: %s: product name */
@@ -960,7 +1012,7 @@ final class Orders {
 			return;
 		}
 		$customer = new \WC_Customer( $customer_id );
-		if ( ! $customer->get_id() || ! Rest::is_customer( $customer->get_id() ) ) {
+		if ( ! $customer->get_id() || ! Rest::only_customer( get_userdata( $customer->get_id() ) ) ) {
 			return;
 		}
 		// Contact details only. Address fields would move the tax location away from the shop.
@@ -1087,6 +1139,9 @@ final class Orders {
 
 		$wanted = array();
 		foreach ( isset( $payload['lines'] ) ? (array) $payload['lines'] : array() as $line ) {
+			if ( ! is_array( $line ) ) {
+				return new WP_Error( 'shoptill_refund_line', __( 'Invalid refund line.', 'shoptill' ), array( 'status' => 422 ) );
+			}
 			$item_id            = (int) ( $line['item_id'] ?? 0 );
 			$wanted[ $item_id ] = ( $wanted[ $item_id ] ?? 0 ) + wc_stock_amount( self::number( $line['qty'] ?? 0 ) );
 		}
@@ -1099,6 +1154,7 @@ final class Orders {
 			}
 			$refundable = $item->get_quantity() + $order->get_qty_refunded_for_item( $item->get_id() );
 			if ( $qty > $refundable ) {
+				/* translators: 1: remaining refundable quantity, 2: item name */
 				return new WP_Error( 'shoptill_refund_qty', sprintf( __( 'Only %1$s of %2$s can still be refunded.', 'shoptill' ), $refundable, $item->get_name() ), array( 'status' => 422 ) );
 			}
 
@@ -1144,7 +1200,7 @@ final class Orders {
 		}
 		$amount = round( $amount, $decimals );
 		// Zero is fine when items come back: a free item still goes back in stock.
-		if ( $amount < 0 || ( ! $line_items && ! $amount ) || $amount > (float) $order->get_remaining_refund_amount() + 0.001 ) {
+		if ( $amount < 0 || ( ! $line_items && ! $amount ) || $amount > (float) $order->get_remaining_refund_amount() + 0.1 * pow( 10, -$decimals ) ) {
 			return new WP_Error( 'shoptill_refund_amount', __( 'Refund amount is zero or more than is left to refund.', 'shoptill' ), array( 'status' => 422 ) );
 		}
 

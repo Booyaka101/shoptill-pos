@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, type Order, type OrderSummary } from '../api';
+import { api, type Order, type OrderSummary, type ShipTo } from '../api';
+import { uid, type Cart, type CartLine } from '../cart';
+import { db, type QueuedOrder } from '../db';
+import { kick, printer } from '../escpos';
 import { decimals, money, parseAmount, round } from '../money';
-import { boot, failedCount, online, openToPack, queue, register } from '../state';
+import { boot, cart, failedCount, notify, online, openToPack, products, queue, register, screen } from '../state';
 import { shopDate, shopDateTime, shopTime } from '../time';
 import { discardQueued, flushQueue, pollStock, pollToPack, retryQueued } from '../sync';
 import { refundTotal } from '../totals';
-import { Modal, requestIds, Spinner, Stepper } from '../ui';
-import { EmailReceipt, giftFromOrder, printReceipt, receiptFromOrder } from './receipt';
+import { confirmAction, Modal, requestIds, Spinner, Stepper } from '../ui';
+import { EmailReceipt, giftFromOrder, printOrThermal, receiptFromOrder } from './receipt';
 
 /** A moment in the shop's clock, said the way a counter reads it: just now, minutes ago, the time today. */
 const when = (ts: number | null) => {
@@ -46,7 +49,8 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
   // Goods not paid for yet come off what is owed before any money goes back.
   const offOwed = Math.min(total, order.owed);
   const back = round(total - offOwed);
-  const ready = byAmount ? total > 0 && total <= order.remaining_refund + 0.001 : picked;
+  const tol = 10 ** -(decimals() + 1);
+  const ready = byAmount ? total > 0 && total <= order.remaining_refund + tol : picked;
 
   const submit = async (e: Event) => {
     e.preventDefault();
@@ -68,6 +72,7 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
       const id = requests.id(body);
       const refunded = await api.refund(order.id, { ...body, request_id: id });
       requests.answered(id);
+      if (printer.connected.value && method === 'cash' && (back > 0 || !order.owed)) void kick();
       // Goods back on the shelf can be sold again straight away.
       if (!byAmount && restock) void pollStock().catch(() => {});
       onDone(refunded);
@@ -90,10 +95,10 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
       }
     >
       <div class="toggle">
-        <button class={byAmount ? '' : 'active'} aria-pressed={!byAmount} onClick={() => setByAmount(false)}>
+        <button type="button" class={byAmount ? '' : 'active'} aria-pressed={!byAmount} onClick={() => setByAmount(false)}>
           Items
         </button>
-        <button class={byAmount ? 'active' : ''} aria-pressed={byAmount} onClick={() => setByAmount(true)}>
+        <button type="button" class={byAmount ? 'active' : ''} aria-pressed={byAmount} onClick={() => setByAmount(true)}>
           Amount
         </button>
       </div>
@@ -173,7 +178,7 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
         ) : (
           <p class="muted small">This records the refund in WooCommerce. Pay the money back through the method chosen.</p>
         )}
-        {!byAmount && lineTotal > order.remaining_refund + 0.001 && (
+        {!byAmount && lineTotal > order.remaining_refund + tol && (
           <p class="warn small">Only {money(order.remaining_refund)} can be paid out; an amount refund already took the rest.</p>
         )}
         {error && <p class="error">{error}</p>}
@@ -226,7 +231,7 @@ function TakePayment({ order, onDone, onClose }: { order: Order; onDone: (o: Ord
           </select>
         </label>
         {error && <p class="error">{error}</p>}
-        <button class="primary" disabled={busy || !(value > 0 && value <= order.owed + 0.001)}>
+        <button class="primary" disabled={busy || !(value > 0 && value <= order.owed + 10 ** -(decimals() + 1))}>
           {busy ? <Spinner /> : `Take ${money(value || 0)}`}
         </button>
       </form>
@@ -235,7 +240,7 @@ function TakePayment({ order, onDone, onClose }: { order: Order; onDone: (o: Ord
 }
 
 const FULFIL: Record<string, string> = { processing: 'Processing', 'on-hold': 'On hold', completed: 'Completed' };
-const STATUSES: Record<string, string> = { ...FULFIL, pending: 'Pending payment', refunded: 'Refunded', cancelled: 'Cancelled' };
+export const STATUSES: Record<string, string> = { ...FULFIL, pending: 'Pending payment', refunded: 'Refunded', cancelled: 'Cancelled' };
 
 /** Where an order goes and how far along it is, for packing it or handing it over at the counter. */
 function Fulfilment({ order, onChange }: { order: Order; onChange: (o: Order) => void }) {
@@ -363,8 +368,8 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
       footer={
         order && (
           <>
-            <button onClick={() => printReceipt(receiptFromOrder(order))}>Reprint</button>
-            {order.items.some((i) => i.qty > i.qty_refunded) && <button onClick={() => printReceipt(giftFromOrder(order))}>Gift receipt</button>}
+            <button onClick={() => void printOrThermal(receiptFromOrder(order))}>Reprint</button>
+            {order.items.some((i) => i.qty > i.qty_refunded) && <button onClick={() => void printOrThermal(giftFromOrder(order))}>Gift receipt</button>}
             <button onClick={() => setDialog('email')}>Email</button>
             {order.owed > 0 && (
               <button class="primary" onClick={() => setDialog('pay')}>
@@ -500,6 +505,72 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
   );
 }
 
+async function editQueuedInCart(q: QueuedOrder) {
+  if (
+    cart.value.lines.length &&
+    !(await confirmAction('Replace the current sale in the cart with this failed order?', {
+      title: 'Edit in cart',
+      confirmLabel: 'Replace cart',
+      danger: true,
+    }))
+  ) {
+    return;
+  }
+  const rawLines = Array.isArray(q.payload.lines) ? (q.payload.lines as Record<string, unknown>[]) : [];
+  const lines: CartLine[] = rawLines.map((l, i) => {
+    const productId = typeof l.product_id === 'number' ? l.product_id : null;
+    const prod = productId ? products.value.get(productId) : undefined;
+    const rec = q.receipt.lines[i];
+    return {
+      key: uid(),
+      productId,
+      name: typeof l.name === 'string' ? l.name : rec?.name ?? prod?.name ?? '',
+      sku: prod?.sku ?? rec?.sku ?? '',
+      price: typeof l.price === 'number' ? l.price : rec?.unit ?? prod?.price ?? 0,
+      listPrice: prod ? prod.price : null,
+      qty: typeof l.qty === 'number' ? l.qty : rec?.qty ?? 1,
+      taxable: typeof l.taxable === 'boolean' ? l.taxable : prod ? prod.tax_status === 'taxable' : true,
+      taxClass: typeof l.tax_class === 'string' ? l.tax_class : prod?.tax_class ?? '',
+      cost: typeof l.cost === 'number' ? l.cost : prod?.cost ?? undefined,
+      discount: typeof l.discount === 'number' ? l.discount : 0,
+      meta: rec?.meta ?? (prod?.attributes ? Object.entries(prod.attributes).map(([k, v]) => `${k}: ${v}`).join(', ') : ''),
+    };
+  });
+  const customerId = typeof q.payload.customer_id === 'number' ? q.payload.customer_id : 0;
+  let customer: Cart['customer'] = null;
+  if (customerId > 0) {
+    customer = (await (await db()).get('customers', customerId)) ?? null;
+    if (!customer && online.value) customer = await api.customer(customerId).catch(() => null);
+    if (!customer) {
+      customer = { id: customerId, first_name: q.receipt.customer || '', last_name: '', email: q.receipt.email || '', phone: '' };
+    }
+  }
+  const fulfilHow = q.payload.fulfil;
+  const fulfil: Cart['fulfil'] =
+    fulfilHow === 'collect'
+      ? { how: 'collect' }
+      : fulfilHow === 'deliver' && q.payload.ship_to
+        ? {
+            how: 'deliver',
+            to: q.payload.ship_to as ShipTo,
+            ...(typeof q.payload.delivery_charge === 'number' && q.payload.delivery_charge > 0 ? { charge: q.payload.delivery_charge } : {}),
+          }
+        : undefined;
+  cart.value = {
+    lines,
+    customer,
+    coupons: Array.isArray(q.payload.coupons) ? [...(q.payload.coupons as string[])] : [],
+    couponDiscounts: {},
+    cartDiscount: null,
+    note: typeof q.payload.note === 'string' ? q.payload.note : '',
+    notePrivate: q.payload.note_private ? true : undefined,
+    fulfil,
+  };
+  await discardQueued(q.client_id);
+  screen.value = 'sell';
+  notify('Failed sale loaded into cart.');
+}
+
 function Queued() {
   if (!queue.value.length) return <p class="muted">Every sale has been saved to the shop.</p>;
   return (
@@ -514,12 +585,20 @@ function Queued() {
               {q.email_to && <span class="muted">. Receipt goes to {q.email_to}.</span>}
             </div>
           </div>
-          <button onClick={() => printReceipt({ ...q.receipt, copy: true })}>Reprint</button>
-          <button onClick={() => printReceipt({ ...q.receipt, gift: true })}>Gift receipt</button>
+          <button onClick={() => void printOrThermal({ ...q.receipt, copy: true })}>Reprint</button>
+          <button onClick={() => void printOrThermal({ ...q.receipt, gift: true })}>Gift receipt</button>
           {q.status === 'failed' && (
             <>
+              <button onClick={() => void editQueuedInCart(q)}>Edit in cart</button>
               <button onClick={() => void retryQueued(q.client_id)}>Retry</button>
-              <button class="danger" onClick={() => confirm('Discard this sale? It will not reach WooCommerce.') && void discardQueued(q.client_id)}>
+              <button
+                class="danger"
+                onClick={async () => {
+                  if (await confirmAction('Discard this sale? It will not reach WooCommerce.', { title: 'Discard failed sale', confirmLabel: 'Discard', danger: true })) {
+                    void discardQueued(q.client_id);
+                  }
+                }}
+              >
                 Discard
               </button>
             </>
@@ -622,7 +701,7 @@ export function Orders() {
                     {!o.pos && o.shipping_method && ` · ${o.shipping_method}`}
                     {o.fulfil && ` · ${o.fulfil === 'collect' ? 'To collect' : 'To deliver'}`}
                   </span>
-                  <span class={`status ${o.status}`}>{o.status}</span>
+                  <span class={`status ${o.status}`}>{STATUSES[o.status] ?? o.status}</span>
                   <strong class="num">
                     {money(o.total)}
                     {o.refunded > 0 && <small class="error"> −{money(o.refunded)}</small>}

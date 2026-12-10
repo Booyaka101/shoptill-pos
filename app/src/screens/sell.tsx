@@ -6,9 +6,10 @@ import { available, canSell, inStock, onBackorder, sell, sellCode } from '../sel
 import { addedBuzz } from '../sound';
 import { cartWidth } from '../prefs';
 import { recent } from '../recent';
-import { boot, cart, catalogue, notify, products } from '../state';
+import { boot, cart, catalogue, notify, online, products } from '../state';
 import { Modal } from '../ui';
 import { CartPanel } from './cart-panel';
+import { ProductEditor } from './product-editor';
 
 function variationsOf(parent: Product) {
   const all = products.value;
@@ -32,12 +33,19 @@ function StockBadge({ p }: { p: Product }) {
   return null;
 }
 
-function Tile({ p, onPick, inSale }: { p: Product; onPick: (p: Product) => void; inSale: Map<number, number> }) {
-  const disabled = p.type !== 'variable' && (p.price === null || !canSell(p));
+function Tile({ p, onPick, inSale, canEdit }: { p: Product; onPick: (p: Product) => void; inSale: Map<number, number>; canEdit: boolean }) {
+  const unavailable = p.type !== 'variable' && (p.price === null || !canSell(p));
+  const restockable = unavailable && canEdit;
+  const disabled = unavailable && !restockable;
   // A variable parent counts what its variations put on the sale.
   const count = p.type === 'variable' ? (p.variation_ids ?? []).reduce((n, id) => n + (inSale.get(id) ?? 0), 0) : inSale.get(p.id) ?? 0;
   return (
-    <button class={p.image ? 'tile' : 'tile text'} disabled={disabled} onClick={() => onPick(p)} title={p.sku ? `${p.name} (${p.sku})` : p.name}>
+    <button
+      class={`${p.image ? 'tile' : 'tile text'}${restockable ? ' restock' : ''}`}
+      disabled={disabled}
+      onClick={() => onPick(p)}
+      title={restockable ? `${p.name} (out of stock, tap to edit)` : p.sku ? `${p.name} (${p.sku})` : p.name}
+    >
       {p.image && <img src={p.image} alt="" loading="lazy" />}
       <span class="name">{p.name}</span>
       <span class="price">{priceLabel(p)}</span>
@@ -47,28 +55,36 @@ function Tile({ p, onPick, inSale }: { p: Product; onPick: (p: Product) => void;
   );
 }
 
-function VariationPicker({ parent, onClose }: { parent: Product; onClose: () => void }) {
+function VariationPicker({ parent, canEdit, onEdit, onClose }: { parent: Product; canEdit: boolean; onEdit: (v: Product) => void; onClose: () => void }) {
   const variations = variationsOf(parent);
   return (
     <Modal title={parent.name} onClose={onClose}>
       {variations.length === 0 && <p class="muted">No variations have a price yet.</p>}
       <div class="variation-list">
-        {variations.map((v) => (
-          <button
-            key={v.id}
-            class="row-button"
-            disabled={!canSell(v)}
-            onClick={() => {
-              sell(v);
-              addedBuzz();
-              onClose();
-            }}
-          >
-            <span>{Object.values(v.attributes ?? {}).join(' / ') || v.name}</span>
-            <StockBadge p={v} />
-            <strong>{money(v.price ?? 0)}</strong>
-          </button>
-        ))}
+        {variations.map((v) => {
+          const sellable = canSell(v);
+          return (
+            <button
+              key={v.id}
+              class="row-button"
+              disabled={!sellable && !canEdit}
+              onClick={() => {
+                if (sellable) {
+                  sell(v);
+                  addedBuzz();
+                  onClose();
+                } else if (canEdit) {
+                  onClose();
+                  onEdit(v);
+                }
+              }}
+            >
+              <span>{Object.values(v.attributes ?? {}).join(' / ') || v.name}</span>
+              <StockBadge p={v} />
+              <strong>{money(v.price ?? 0)}</strong>
+            </button>
+          );
+        })}
       </div>
     </Modal>
   );
@@ -162,14 +178,34 @@ function Divider() {
 
 export function Sell() {
   const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
   // Undefined until the cashier picks one.
   const [chosen, setCategory] = useState<number | null | 'pinned' | 'recent'>();
   const [picking, setPicking] = useState<Product | null>(null);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [camera, setCamera] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  const canEdit = !!boot.value?.user.can_edit && online.value;
 
-  const pick = (p: Product) => (p.type === 'variable' ? setPicking(p) : (sell(p), addedBuzz()));
+  useEffect(() => {
+    if (!search) {
+      setQuery('');
+      return;
+    }
+    const timer = setTimeout(() => setQuery(search), 150);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const pick = (p: Product) => {
+    if (p.type === 'variable') return setPicking(p);
+    if (p.price !== null && canSell(p)) {
+      sell(p);
+      addedBuzz();
+    } else if (canEdit) {
+      setEditingProduct(p);
+    }
+  };
 
   const scanned = (code: string) => sellCode(code) && (addedBuzz(), setSearch(''));
 
@@ -194,15 +230,17 @@ export function Sell() {
   // A shop that pins its everyday items gets them as the first screen, whenever the catalogue arrives.
   const category = chosen === undefined || (chosen === 'pinned' && !pinned) ? (pinned ? 'pinned' : null) : chosen;
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
+  const filterProducts = (raw: string) => {
+    const q = raw.trim().toLowerCase();
     return catalogue.value.filter((p) => {
       // A search looks past the pinned and recent few.
       if (category === 'pinned' ? !q && !p.pinned : category === 'recent' ? !q && !recent.value.includes(p.id) : category !== null && !p.category_ids.includes(category)) return false;
       if (!q) return true;
       return p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || p.gtin === q;
     });
-  }, [catalogue.value, search, category]);
+  };
+
+  const visible = useMemo(() => filterProducts(query), [catalogue.value, query, category]);
 
   // The chip itself is this device's own selling order, freshest first.
   const ordered = useMemo(
@@ -223,6 +261,7 @@ export function Sell() {
     // The grid is reachable from the keys: down goes to the first tile, and the arrows walk it.
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      if (query !== search) setQuery(search);
       gridRef.current?.querySelector<HTMLElement>('button.tile:not([disabled])')?.focus();
       return;
     }
@@ -232,33 +271,50 @@ export function Sell() {
       sell(exact);
       addedBuzz();
       setSearch('');
-    } else if (visible.length === 1) {
-      pick(visible[0]);
-      setSearch('');
+    } else {
+      const matches = query === search ? visible : filterProducts(search);
+      if (matches.length === 1) {
+        pick(matches[0]);
+        setSearch('');
+      }
     }
   };
 
   // Arrows walk the grid a column at a time; Enter on a tile is its own tap; Esc climbs back to the search.
   const onGridKey = (e: KeyboardEvent) => {
-    const el = e.target instanceof Element ? e.target : null;
+    const el = e.target instanceof HTMLButtonElement ? e.target : null;
     if (!el || !el.matches('button.tile')) return;
     const grid = gridRef.current!;
-    const tiles = [...grid.querySelectorAll<HTMLElement>('button.tile')];
-    const i = tiles.indexOf(el as HTMLElement);
+    const tiles = [...grid.querySelectorAll<HTMLButtonElement>('button.tile')];
+    const i = tiles.indexOf(el);
     if (i < 0) return;
     const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length || 1;
-    const go = (j: number) => {
+    const move = (step: number) => {
       e.preventDefault();
-      tiles[Math.max(0, Math.min(tiles.length - 1, j))]?.focus();
+      for (let j = i + step; j >= 0 && j < tiles.length; j += step) {
+        if (!tiles[j].disabled) return tiles[j].focus();
+      }
+      if (Math.abs(step) > 1) {
+        const dir = step > 0 ? 1 : -1;
+        for (let j = i + step; j >= 0 && j < tiles.length; j += dir) {
+          if (!tiles[j].disabled) return tiles[j].focus();
+        }
+      }
     };
-    if (e.key === 'ArrowRight') go(i + 1);
-    else if (e.key === 'ArrowLeft') go(i - 1);
-    else if (e.key === 'ArrowDown') go(i + cols);
+    if (e.key === 'ArrowRight') move(1);
+    else if (e.key === 'ArrowLeft') move(-1);
+    else if (e.key === 'ArrowDown') move(cols);
     else if (e.key === 'ArrowUp') {
-      if (i - cols < 0) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      } else go(i - cols);
+      e.preventDefault();
+      let moved = false;
+      for (let j = i - cols; j >= 0; j -= cols) {
+        if (!tiles[j].disabled) {
+          tiles[j].focus();
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) searchRef.current?.focus();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       searchRef.current?.focus();
@@ -308,16 +364,17 @@ export function Sell() {
         )}
         <div class="grid" ref={gridRef} onKeyDown={onGridKey}>
           {ordered.map((p) => (
-            <Tile key={p.id} p={p} onPick={pick} inSale={inSale} />
+            <Tile key={p.id} p={p} onPick={pick} inSale={inSale} canEdit={canEdit} />
           ))}
           {visible.length === 0 && (
-            <p class="muted empty">{products.value.size ? (search.trim() ? <>No products match “{search.trim()}”.</> : 'No products in this category.') : 'No products synced yet.'}</p>
+            <p class="muted empty">{products.value.size ? (query.trim() ? <>No products match “{query.trim()}”.</> : 'No products in this category.') : 'No products synced yet.'}</p>
           )}
         </div>
       </section>
       <Divider />
       <CartPanel />
-      {picking && <VariationPicker parent={picking} onClose={() => setPicking(null)} />}
+      {picking && <VariationPicker parent={picking} canEdit={canEdit} onEdit={(v) => setEditingProduct(v)} onClose={() => setPicking(null)} />}
+      {editingProduct && <ProductEditor product={editingProduct} onClose={() => setEditingProduct(null)} />}
       {camera && (
         <CameraScan
           onClose={() => setCamera(false)}

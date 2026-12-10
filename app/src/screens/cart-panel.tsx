@@ -4,10 +4,11 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, ApiError } from '../api';
 import { couponKey, effectiveDiscounts, emptyCart, totals, uid, wireLines, type Cart, type CartLine } from '../cart';
 import { db, getKv, setKv, type ParkedCart } from '../db';
-import { decimals, money, parseAmount, round } from '../money';
+import { decimals, money, parseAmount } from '../money';
 import { room } from '../selling';
 import { boot, cart, cartTotals, checkingOut, notify, online, products } from '../state';
-import { Modal, Stepper } from '../ui';
+import { phpRound } from '../totals';
+import { confirmAction, Modal, Stepper } from '../ui';
 import { Checkout } from './checkout';
 import { AddressFields, addressLines, CustomerPicker, shipToFor } from './customer';
 import { ProductEditor } from './product-editor';
@@ -28,7 +29,6 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
   const [percent, setPercent] = useState(false);
   const [editing, setEditing] = useState(false);
   const product = line.productId ? products.value.get(line.productId) : undefined;
-  if (editing && product) return <ProductEditor product={product} onClose={onClose} />;
 
   // The line's total answers as the numbers are typed, not after Save. Blank fields keep
   // what was there, exactly as saving does; a mistype shows nothing rather than a guess.
@@ -43,6 +43,8 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
     const d = Math.min(gross, percent ? (gross * Math.min(Math.max(raw, 0), 100)) / 100 : Math.max(raw, 0));
     return Math.max(0, gross - d);
   }, [qty, price, discount, percent]);
+
+  if (editing && product) return <ProductEditor product={product} onClose={onClose} />;
 
   // Removed with the sale still on screen: the line goes, and a moment of Undo puts it back where it was.
   const removeLine = () => {
@@ -75,7 +77,7 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
     const raw = Math.max(0, typed[2]);
     const gross = p * q;
     const d = Math.min(gross, percent ? (gross * Math.min(raw, 100)) / 100 : raw);
-    setLine(line.key, { qty: q, price: p, discount: Math.round(d * 10 ** decimals()) / 10 ** decimals() });
+    setLine(line.key, { qty: q, price: p, discount: phpRound(d, decimals()) });
     onClose();
   };
 
@@ -419,7 +421,7 @@ function Parked({ onClose }: { onClose: () => void }) {
             class="icon"
             aria-label="Delete parked sale"
             onClick={async () => {
-              if (!confirm(`Delete the parked sale for ${p.label}?`)) return;
+              if (!(await confirmAction(`Delete the parked sale for ${p.label}?`, { title: 'Delete parked sale', confirmLabel: 'Delete', danger: true }))) return;
               await (await db()).delete('parked', p.id);
               await load();
             }}
@@ -453,6 +455,7 @@ export function CartPanel() {
   const inclusive = boot.value?.tax.prices_include_tax ?? false;
   const close = () => setDialog(null);
   const dp = decimals();
+  const couponTotal = phpRound(Object.values(c.couponDiscounts).reduce((s, d) => s + d, 0), dp);
   const tabRef = useRef<HTMLButtonElement>(null);
   const totalRef = useRef<HTMLElement>(null);
   const lineOff = (l: CartLine) => l.discount + (c.couponDiscounts[l.key] ?? 0);
@@ -613,7 +616,7 @@ export function CartPanel() {
                   remove
                 </button>
               </dt>
-              <dd />
+              <dd>{c.coupons.length === 1 && couponTotal > 0 ? `−${money(couponTotal)}` : ''}</dd>
             </Fragment>
           ))}
           {c.cartDiscount && (
@@ -735,7 +738,7 @@ function FulfilEditor({ onClose }: { onClose: () => void }) {
     if (Number.isNaN(amount) || amount < 0) return notify('The delivery charge is not a number.', 'error');
     update((c) => ({
       ...c,
-      fulfil: how === 'collect' ? { how } : { how, to, ...(amount > 0 ? { charge: round(amount) } : {}) },
+      fulfil: how === 'collect' ? { how } : { how, to, ...(amount > 0 ? { charge: phpRound(amount, decimals()) } : {}) },
     }));
     onClose();
   };

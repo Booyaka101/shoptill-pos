@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -45,13 +49,23 @@ jobs:
       - run: npm ci
       - run: npx vitest run tests/unit
       - run: npm run build
-      - run: npm audit
+      - name: Verify built bundle matches committed assets
+        working-directory: .
+        run: |
+          git diff --exit-code plugin/shoptill/app
+          test -z "$(git status --porcelain plugin/shoptill/app)"
+      - run: npm audit --omit=dev
+      - run: npm audit --audit-level=high
 
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        hpos: ['no', 'yes']
     env:
-      COMPOSE_PROJECT_NAME: shoptill-ci
+      COMPOSE_PROJECT_NAME: shoptill-ci-${{ matrix.hpos }}
       SHOPTILL_URL: http://localhost:8088
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +80,7 @@ jobs:
         working-directory: app
       - run: npx playwright install --with-deps chromium
         working-directory: app
-      - name: Install isolated test shop
+      - name: Install isolated test shop (HPOS=${{ matrix.hpos }})
         run: |
           docker compose up -d db wp
           ready=false
@@ -82,9 +96,12 @@ jobs:
           docker compose run --rm cli plugin install woocommerce --version=11.2.2 --activate
           docker compose run --rm cli plugin install cost-of-goods-for-woocommerce --version=4.2.3 --activate
           docker compose run --rm cli plugin activate shoptill
-          docker compose run --rm cli option update woocommerce_custom_orders_table_enabled no
+          docker compose run --rm cli option update woocommerce_custom_orders_table_enabled "${{ matrix.hpos }}"
+          if [ "${{ matrix.hpos }}" = "yes" ]; then
+            docker compose run --rm cli wc hpos sync
+          fi
           docker compose run --rm cli rewrite structure '/%postname%/' --hard
-          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive
+          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive no
           docker compose run --rm cli option update shoptill_pay_later yes
       - name: Create test-only device credentials
         run: |
@@ -99,7 +116,7 @@ jobs:
               echo "SHOPTILL_ADMIN_TOKEN=$token" >> "$GITHUB_ENV"
             fi
           done
-      - name: Server rules and totals parity
+      - name: Server rules and exclusive/line-rounding parity (HPOS=${{ matrix.hpos }})
         run: npx vitest run tests/server tests/parity
         working-directory: app
       - name: Tax-inclusive subtotal-rounding parity and coupon minimums
@@ -108,23 +125,25 @@ jobs:
           cd app
           npx vitest run tests/parity tests/server/discounts.test.ts
           npx vitest run tests/server/server.test.ts -t 'loads the shop|checks a minimum spend'
+      - name: Tax-inclusive line-rounding parity
+        run: |
+          docker compose run --rm cli eval-file /dev-scripts/seed.php inclusive no
+          cd app
+          npx vitest run tests/parity
+      - name: Tax-exclusive subtotal-rounding parity
+        run: |
+          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive yes
+          cd app
+          npx vitest run tests/parity
       - name: Reset browser test fixtures
         run: |
-          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive
+          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive no
           docker compose run --rm cli option update shoptill_pay_later yes
-      - name: Manual discount recalculation with HPOS
-        run: |
-          docker compose run --rm cli wc hpos sync
-          docker compose run --rm cli option update woocommerce_custom_orders_table_enabled yes
-          cd app
-          npx vitest run tests/server/discounts.test.ts
-          cd ..
-          docker compose run --rm cli wc hpos sync
-          docker compose run --rm cli option update woocommerce_custom_orders_table_enabled no
-      - name: Till browser regressions
+      - name: Till browser regressions (HPOS=${{ matrix.hpos }})
         run: npm run e2e
         working-directory: app
       - name: Check fail-closed behavior after Multisite conversion
+        if: matrix.hpos == 'no'
         run: |
           docker compose run --rm cli core multisite-convert --title="Unsupported network fixture"
           cd app
@@ -132,7 +151,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: integration-test-results
+          name: integration-test-results-hpos-${{ matrix.hpos }}
           path: app/test-results/
           retention-days: 7
       - name: Stop test shop
@@ -143,7 +162,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        php: ['7.4', '8.3']
+        php: ['7.4', '8.3', '8.4']
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
@@ -152,3 +171,16 @@ jobs:
           coverage: none
       - name: Check plugin syntax
         run: find plugin/shoptill -name '*.php' -print0 | xargs -0 -n 1 php -l
+
+  plugin-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run WordPress Plugin Check
+        uses: WordPress/plugin-check-action@v1
+        with:
+          build-dir: ./plugin/shoptill
+          slug: shoptill
+          categories: plugin_repo
+          strict: false
+          ignore-warnings: false

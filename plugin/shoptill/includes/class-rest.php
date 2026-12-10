@@ -146,7 +146,17 @@ final class Rest {
 		if ( strlen( $search ) < 2 ) {
 			return array();
 		}
-		$scope = current_user_can( 'list_users' ) ? array() : array( 'role__in' => self::customer_roles() );
+		$only_customers = static function ( array $user_ids ) {
+			return array_values(
+				array_filter(
+					$user_ids,
+					static function ( $id ) {
+						return self::only_customer( get_userdata( $id ) );
+					}
+				)
+			);
+		};
+		$scope = array( 'role__in' => self::customer_roles() );
 		$query = new \WP_User_Query(
 			$scope + array(
 				'search'         => '*' . $search . '*',
@@ -155,7 +165,7 @@ final class Rest {
 				'fields'         => 'ID',
 			)
 		);
-		$ids   = $query->get_results();
+		$ids   = $only_customers( $query->get_results() );
 
 		// Names and phone numbers live in user meta, which WP_User_Query search does not cover.
 		if ( count( $ids ) < 20 ) {
@@ -182,11 +192,13 @@ final class Rest {
 					),
 				);
 			}
-			$by_meta = get_users(
-				$scope + array(
-					'meta_query' => $meta, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-					'number'     => 20,
-					'fields'     => 'ID',
+			$by_meta = $only_customers(
+				get_users(
+					$scope + array(
+						'meta_query' => $meta, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+						'number'     => 20,
+						'fields'     => 'ID',
+					)
 				)
 			);
 			$ids     = array_slice( array_unique( array_merge( $ids, $by_meta ) ), 0, 20 );
@@ -210,10 +222,7 @@ final class Rest {
 			function () use ( $email, $fields ) {
 				$existing = get_user_by( 'email', $email );
 				if ( $existing ) {
-					if ( ! self::is_customer( $existing->ID ) ) {
-						return new WP_Error( 'shoptill_email', __( 'That email address cannot be used for a customer.', 'shoptill' ), array( 'status' => 422 ) );
-					}
-					return self::customer( $existing->ID );
+					return new WP_Error( 'shoptill_customer_exists', __( 'An account with that email address already exists.', 'shoptill' ), array( 'status' => 409 ) );
 				}
 
 				$first    = $fields['first_name'] ?? '';
@@ -245,6 +254,9 @@ final class Rest {
 		$user = get_userdata( $id );
 		if ( ! self::only_customer( $user ) ) {
 			return new WP_Error( 'shoptill_customer', __( 'Customer not found.', 'shoptill' ), array( 'status' => 404 ) );
+		}
+		if ( ! current_user_can( 'edit_user', $id ) && ! apply_filters( 'shoptill_cashier_edit_customers', false, $id ) ) {
+			return new WP_Error( 'shoptill_customer_forbidden', __( 'Only staff who can edit users can edit customer details.', 'shoptill' ), array( 'status' => 403 ) );
 		}
 		$fields = self::customer_input( $request );
 		if ( is_wp_error( $fields ) ) {
@@ -355,19 +367,15 @@ final class Rest {
 	/**
 	 * An account with no role but a customer's, so the till never shows or edits a colleague's details.
 	 */
-	private static function only_customer( $user ) {
+	public static function only_customer( $user ) {
 		return $user && $user->roles && ! array_diff( (array) $user->roles, self::customer_roles() );
 	}
 
 	/**
-	 * Cashiers only see and sell to customer accounts, not staff. Managers who can list users see everyone.
+	 * Only pure customer accounts are exposed or attached to POS orders.
 	 */
 	public static function is_customer( $user_id ) {
-		if ( current_user_can( 'list_users' ) ) {
-			return true;
-		}
-		$user = get_userdata( $user_id );
-		return $user && array_intersect( (array) $user->roles, self::customer_roles() );
+		return self::only_customer( get_userdata( $user_id ) );
 	}
 
 	/**

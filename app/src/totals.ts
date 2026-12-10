@@ -182,7 +182,8 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
   });
 
   const subtotal = sum(results.map((r) => roundItem(r.subtotalEx)));
-  let cartTotal = sum(results.map((r) => roundItem(r.totalEx)));
+  const lineTotalEx = sum(results.map((r) => roundItem(r.totalEx)));
+  let cartTotal = lineTotalEx;
   // A delivery charge is taxed at the standard rate like the rest of the sale, the way the server
   // splits it again (Orders::keep_delivery_price): the charge, in shop price terms, is what is charged.
   let shipping: Totals['shipping'] = null;
@@ -204,21 +205,23 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
     shipping = { display: deliveryCharge, tax };
     cartTotal += ex;
   }
-  const cartTax = sum([...cartTaxes.values()]);
-  const total = phpRound(cartTotal + cartTax, dp);
+  const taxLines = [...cartTaxes.entries()]
+    .map(([id, amount]) => ({ id, label: rateLabels.get(id) ?? '', amount: phpRound(amount, dp, cfg.rounding_mode) }))
+    .filter((t) => t.amount !== 0);
+  const cartTax = sum(taxLines.map((t) => t.amount));
+  const total = phpRound(phpRound(cartTotal, dp) + cartTax, dp);
   const displaySubtotal = phpRound(sum(results.map((r) => r.displaySubtotal)), dp);
+  const lineDisplayTotal = phpRound(total - (shipping?.display ?? 0), dp);
 
   return {
     lines: results,
     subtotal: phpRound(subtotal, dp),
-    discount: phpRound(subtotal - cartTotal, dp),
-    taxLines: [...cartTaxes.entries()]
-      .filter(([, amount]) => amount !== 0)
-      .map(([id, amount]) => ({ id, label: rateLabels.get(id) ?? '', amount: phpRound(amount, dp, cfg.rounding_mode) })),
+    discount: phpRound(subtotal - lineTotalEx, dp),
+    taxLines,
     tax: phpRound(cartTax, dp, cfg.rounding_mode),
     total,
     displaySubtotal,
-    displayDiscount: phpRound(inclusive ? displaySubtotal - total : subtotal - cartTotal, dp),
+    displayDiscount: phpRound(inclusive ? displaySubtotal - lineDisplayTotal : subtotal - lineTotalEx, dp),
     shipping,
   };
 }
@@ -229,9 +232,9 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
  */
 export function distributeDiscount(amounts: number[], discount: number, decimals: number): number[] {
   const factor = 10 ** decimals;
-  const cents = amounts.map((a) => Math.round(a * factor));
+  const cents = amounts.map((a) => phpRound(a * factor, 0));
   const base = sum(cents);
-  const target = Math.min(Math.round(discount * factor), base);
+  const target = Math.min(phpRound(discount * factor, 0), base);
   if (base <= 0 || target <= 0) return amounts.map(() => 0);
   const shares = cents.map((c) => Math.floor((c * target) / base));
   let remainder = target - sum(shares);

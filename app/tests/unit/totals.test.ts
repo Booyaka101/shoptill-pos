@@ -64,6 +64,46 @@ describe('calculate', () => {
     expect(calculate([line(11)], gst).shipping).toBeNull();
   });
 
+  it('keeps discount and displayDiscount non-negative when deliveryCharge > 0', () => {
+    const ex: TaxConfig = { ...gst, prices_include_tax: false, rounding_mode: 'half_up' };
+    const noDiscEx = calculate([line(100)], ex, 10);
+    expect(noDiscEx.discount).toBe(0);
+    expect(noDiscEx.displayDiscount).toBe(0);
+
+    const withDiscEx = calculate([line(100, 1, { discount: 15 })], ex, 10);
+    expect(withDiscEx.discount).toBe(15);
+    expect(withDiscEx.displayDiscount).toBe(15);
+
+    const withDiscInc = calculate([line(22, 1, { discount: 2.2 })], gst, 5.5);
+    expect(withDiscInc.discount).toBe(2);
+    expect(withDiscInc.displayDiscount).toBe(2.2);
+  });
+
+  it('rounds per tax bucket using cfg.rounding_mode when round_at_subtotal is true', () => {
+    const cfg: TaxConfig = {
+      ...gst,
+      prices_include_tax: false,
+      round_at_subtotal: true,
+      rounding_mode: 'half_down',
+      rates: {
+        '': [
+          { id: 1, rate: 5, label: 'State', compound: false },
+          { id: 2, rate: 5, label: 'County', compound: false },
+        ],
+      },
+    };
+    // 1.05 * 5% = 0.0525; two lines = 0.105 per bucket -> half_down rounds each bucket to 0.10, total tax 0.20.
+    const tDown = calculate([line(1.05), line(1.05)], cfg);
+    expect(tDown.taxLines.map((l) => l.amount)).toEqual([0.1, 0.1]);
+    expect(tDown.tax).toBe(0.2);
+    expect(tDown.total).toBe(2.3);
+
+    const tUp = calculate([line(1.05), line(1.05)], { ...cfg, rounding_mode: 'half_up' });
+    expect(tUp.taxLines.map((l) => l.amount)).toEqual([0.11, 0.11]);
+    expect(tUp.tax).toBe(0.22);
+    expect(tUp.total).toBe(2.32);
+  });
+
   it('charges the shelf price for every tax-inclusive line, whatever the rates', () => {
     const stacked: TaxConfig = {
       ...gst,
@@ -118,6 +158,10 @@ describe('distributeDiscount', () => {
 
   it('never discounts more than the cart is worth', () => {
     expect(distributeDiscount([1, 2], 10, 2)).toEqual([1, 2]);
+  });
+
+  it('uses phpRound for binary boundary amounts like 1.005', () => {
+    expect(distributeDiscount([1.005], 1.005, 2)).toEqual([1.01]);
   });
 });
 

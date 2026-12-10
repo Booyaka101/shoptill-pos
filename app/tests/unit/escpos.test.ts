@@ -1,7 +1,11 @@
 /** ESC/POS byte stream: the receipt a thermal printer actually receives. */
-import { describe, expect, it } from 'vitest';
-import { encodeText, escposReceipt } from '../../src/escpos';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Bootstrap } from '../../src/api';
 import type { Receipt } from '../../src/db';
+import { encodeText, escposReceipt } from '../../src/escpos';
+import { setCurrency } from '../../src/money';
+import { boot } from '../../src/state';
+import { shopDateTime } from '../../src/time';
 
 const base: Receipt = {
   client_id: 'c1',
@@ -29,11 +33,22 @@ const base: Receipt = {
 
 const asText = (bytes: number[]) => String.fromCharCode(...bytes.filter((b) => b >= 32 || b === 10));
 
+afterEach(() => {
+  boot.value = null;
+  setCurrency({ code: 'USD', symbol: '$', position: 'left', decimals: 2, decimal_separator: '.', thousand_separator: ',' });
+});
+
 describe('encodeText', () => {
   it('passes ASCII through and transliterates the accents a receipt meets', () => {
     expect(encodeText('cafe')).toEqual([99, 97, 102, 101]);
     expect(asText(encodeText('café − 12,50'))).toBe('cafe - 12,50');
     expect(asText(encodeText('Rêsumé → done'))).toBe('Resume -> done');
+  });
+
+  it('strips ASCII control characters except newline, encodes degree as 0xf8, and NFC-normalizes', () => {
+    expect(encodeText('Hi\x1b@\x1dV\x07\nOk\x7f')).toEqual([72, 105, 64, 86, 10, 79, 107]);
+    expect(encodeText('20°C')).toEqual([50, 48, 0xf8, 67]);
+    expect(asText(encodeText('cafe\u0301'))).toBe('cafe');
   });
 
   it('turns the unmappable into a printing question mark, not mojibake', () => {
@@ -84,5 +99,37 @@ describe('escposReceipt', () => {
     const receipt = { ...base, fees: [{ label: 'Tip', amount: 2.5 }] };
     expect(asText(escposReceipt(receipt, { name: 'X' }))).toMatch(/Tip\s+\$2\.50/);
     expect(asText(escposReceipt({ ...receipt, gift: true }, { name: 'X' }))).not.toContain('Tip');
+  });
+
+  it('uses 32 columns for 58mm paper and measures encoded byte lengths in columns and wrapping', () => {
+    boot.value = { store: { width: '58' }, timezone: 'UTC' } as unknown as Bootstrap;
+    const wideEuro: Receipt = {
+      ...base,
+      lines: [{ name: '€€€€€€€€€€€€€€€€€€', qty: 1, unit: 5, total: 5, discount: 0, sku: '', meta: '' }],
+      note: '€€€€€ €€€€€ €€€€€',
+    };
+    const out = asText(escposReceipt(wideEuro, { name: 'Shop' }));
+    expect(out).toContain('-'.repeat(32));
+    expect(out).not.toContain('-'.repeat(42));
+    for (const line of out.split('\n').filter((l) => l.includes('EUR') || l.includes('Note:'))) {
+      expect(line.length).toBeLessThanOrEqual(32);
+    }
+  });
+
+  it('formats the receipt timestamp with shopDateTime and scales thresholds to 3-decimal currencies', () => {
+    boot.value = { store: { width: '80' }, timezone: 'Pacific/Auckland' } as unknown as Bootstrap;
+    setCurrency({ code: 'KWD', symbol: 'KD', position: 'left_space', decimals: 3, decimal_separator: '.', thousand_separator: ',' });
+    const kwd: Receipt = {
+      ...base,
+      lines: [{ name: 'Tea', qty: 1, unit: 1.0, total: 0.996, discount: 0.004, sku: '', meta: '' }],
+      subtotal: 1.0,
+      discount: 0.004,
+      total: 0.996,
+      payments: [{ method: 'cash', label: 'Cash', amount: 0.996, tendered: 1.0, change: 0.004 }],
+    };
+    const out = asText(escposReceipt(kwd, { name: 'Shop' }));
+    expect(out).toContain(shopDateTime(kwd.date / 1000));
+    expect(out).toContain('less discount');
+    expect(out).toContain('KD 0.004');
   });
 });

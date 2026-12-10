@@ -67,7 +67,9 @@ final class App {
 		$path = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_parse_url( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH ) : '';
 		if ( 'index' === $what ) {
 			// With plain permalinks the till's address is the home page with a query string, and nothing else.
-			$outside = self::plain_permalinks() ? '/' !== $path : strtolower( preg_replace( '/:\d+$/', '', $host ) ) !== strtolower( $home['host'] ) || 0 !== strpos( $path, $home['path'] );
+			$home_path  = isset( $home['path'] ) ? $home['path'] : '/';
+			$wrong_host = isset( $home['host'] ) && strtolower( preg_replace( '/:\d+$/', '', $host ) ) !== strtolower( $home['host'] );
+			$outside    = $wrong_host || ( self::plain_permalinks() ? rtrim( $path, '/' ) !== rtrim( $home_path, '/' ) : 0 !== strpos( $path, $home_path ) );
 			if ( $outside ) {
 				wp_redirect( self::url(), 301 ); // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect
 				exit;
@@ -124,6 +126,7 @@ final class App {
 			$html,
 			array(
 				'./assets/'                 => esc_url( plugins_url( 'app/assets/', SHOPTILL_FILE ) ),
+				'./icon-192.png'            => esc_url( plugins_url( 'app/icon-192.png', SHOPTILL_FILE ) ),
 				'./icon.svg'                => esc_url( plugins_url( 'app/icon.svg', SHOPTILL_FILE ) ),
 				'/pos/manifest.webmanifest' => esc_url( self::file_url( 'manifest.webmanifest' ) ),
 				'<title>POS</title>'        => '<title>' . esc_html( self::shop_name() ) . ' POS</title>',
@@ -131,10 +134,10 @@ final class App {
 		);
 		$html = str_replace(
 			'</head>',
-			'<script>window.SHOPTILL=' . wp_json_encode( $config ) . ';</script></head>',
+			'<script>window.SHOPTILL=' . wp_json_encode( $config, JSON_HEX_TAG | JSON_HEX_AMP ) . ';</script></head>', // phpcs:ignore WordPress.WP.EnqueuedResources.NonEnqueuedScript -- Standalone PWA shell served outside wp_head/wp_enqueue_scripts.
 			$html
 		);
-		echo $html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		echo $html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Serves the standalone pre-built PWA shell HTML with escaped config values.
 	}
 
 	/**

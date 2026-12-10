@@ -18,6 +18,7 @@ interface USBEndpoint {
   type: 'bulk' | 'interrupt' | 'isochronous';
 }
 interface USBAlternateInterface {
+  alternateSetting?: number;
   interfaceClass: number;
   endpoints: USBEndpoint[];
 }
@@ -35,6 +36,7 @@ interface USBDevice {
   open(): Promise<void>;
   selectConfiguration(n: number): Promise<void>;
   claimInterface(n: number): Promise<void>;
+  selectAlternateInterface?(interfaceNumber: number, alternateSetting: number): Promise<void>;
   transferOut(endpoint: number, data: BufferSource): Promise<unknown>;
 }
 interface USBConnectionEvent extends Event {
@@ -51,7 +53,9 @@ interface Navigator {
 }
 
 import type { Receipt } from './db';
-import { money } from './money';
+import { decimals, money } from './money';
+import { boot } from './state';
+import { shopDateTime } from './time';
 import { signal } from '@preact/signals';
 
 // -- command helpers (bytes assembled with plain arrays; no deps) --
@@ -79,20 +83,23 @@ export function encodeText(s: string): number[] {
     '“': '"', '”': '"', '…': '...', '•': '*', '→': '->', 'é': 'e', 'è': 'e', 'ê': 'e',
     'ë': 'e', 'á': 'a', 'à': 'a', 'â': 'a', 'ä': 'a', 'ç': 'c', 'í': 'i', 'ì': 'i',
     'î': 'i', 'ï': 'i', 'ó': 'o', 'ò': 'o', 'ô': 'o', 'ö': 'o', 'ú': 'u', 'ù': 'u',
-    'û': 'u', 'ü': 'u', 'ñ': 'n', 'ß': 'ss', '°': '\u00b0',
+    'û': 'u', 'ü': 'u', 'ñ': 'n', 'ß': 'ss',
   };
   const upper: Record<string, string> = {};
   for (const [k, v] of Object.entries(map)) upper[k.toUpperCase()] = v.toUpperCase();
   const all = { ...map, ...upper };
   const out: number[] = [];
-  for (const ch of s.replace(/\t/g, '    ')) {
+  for (const ch of s.normalize('NFC').replace(/\t/g, '    ')) {
     const code = ch.codePointAt(0)!;
-    if (code < 128) {
+    if (code === 0x0a || (code >= 0x20 && code < 0x7f)) {
       out.push(code);
-    } else if (all[ch]) {
-      for (const c of all[ch]) out.push(c.codePointAt(0)!);
+    } else if (code < 0x20 || code === 0x7f) {
+      // Strip ASCII control characters (except \n) so product/customer text cannot inject ESC/POS commands.
+      continue;
     } else if (code === 0xb0) {
       out.push(0xf8); // CP437 degree sign
+    } else if (all[ch]) {
+      for (const c of all[ch]) out.push(c.codePointAt(0)!);
     } else {
       out.push(0x3f); // '?'
     }
@@ -100,29 +107,54 @@ export function encodeText(s: string): number[] {
   return out;
 }
 
-const WIDTH = 42; // 80mm paper prints ~42 columns; 58mm printers scale down themselves
+const paperWidth = (storeWidth?: '80' | '58' | 'a4') => ((storeWidth ?? boot.value?.store.width) === '58' ? 32 : 42);
 const text = (s: string) => [...encodeText(s), 0x0a];
-const textNoBreak = (s: string) => encodeText(s);
 
-/** Left column and right column on one line, single line of padding between. */
-const columns = (left: string, right: string): number[] => {
-  const l = left.slice(0, WIDTH - 1);
-  const r = right.slice(0, Math.max(0, WIDTH - encodeText(l).length - 1));
-  const gap = Math.max(1, WIDTH - encodeText(l).length - encodeText(r).length);
-  return [...encodeText(l), ...new Array<number>(gap).fill(0x20), ...encodeText(r), 0x0a];
+function fitEncoded(s: string, maxBytes: number): number[] {
+  const out: number[] = [];
+  for (const ch of s.normalize('NFC')) {
+    const bytes = encodeText(ch);
+    if (out.length + bytes.length > maxBytes) break;
+    out.push(...bytes);
+  }
+  return out;
+}
+
+/** Left column and right column on one line, single line of padding between, measured in encoded bytes. */
+const columns = (left: string, right: string, width = 42): number[] => {
+  const rBytes = fitEncoded(right, Math.max(0, width - 2));
+  const lBytes = fitEncoded(left, Math.max(1, width - rBytes.length - 1));
+  const gap = Math.max(1, width - lBytes.length - rBytes.length);
+  return [...lBytes, ...new Array<number>(gap).fill(0x20), ...rBytes, 0x0a];
 };
 
-/** Word-wrap a paragraph to the paper width, for addresses and notes. */
-const wrapped = (s: string): number[] => {
+/** Word-wrap a paragraph to the paper width in encoded bytes, for addresses and notes. */
+const wrapped = (s: string, width = 42): number[] => {
   const out: number[] = [];
   for (const paragraph of s.split('\n')) {
     let line = '';
+    let lineBytes = 0;
     for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      if ((line + (line ? ' ' : '') + word).length > WIDTH) {
+      const wordBytes = encodeText(word).length;
+      if (line && lineBytes + 1 + wordBytes > width) {
         out.push(...text(line));
         line = word;
+        lineBytes = wordBytes;
+      } else if (!line && wordBytes > width) {
+        let chunk = '';
+        for (const ch of word.normalize('NFC')) {
+          if (encodeText(chunk + ch).length > width && chunk) {
+            out.push(...text(chunk));
+            chunk = ch;
+          } else {
+            chunk += ch;
+          }
+        }
+        line = chunk;
+        lineBytes = encodeText(line).length;
       } else {
-        line += (line ? ' ' : '') + word;
+        line = line ? `${line} ${word}` : word;
+        lineBytes = line ? encodeText(line).length : 0;
       }
     }
     out.push(...text(line));
@@ -131,58 +163,60 @@ const wrapped = (s: string): number[] => {
 };
 
 /** The full receipt byte stream. Exposed for the byte-level unit tests. */
-export function escposReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string }): number[] {
+export function escposReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string; width?: '80' | '58' | 'a4' }): number[] {
+  const width = paperWidth(store.width);
+  const divider = '-'.repeat(width);
+  const eps = 0.5 * 10 ** -decimals();
   const out: number[] = [];
   const push = (...rows: (number | number[])[]) => {
     for (const row of rows) out.push(...(Array.isArray(row) ? row : [row]));
   };
 
   push(init(), align(1), bold(true), size(2, 2), text(store.name.toUpperCase()), size(1, 1), bold(false));
-  if (store.address?.length) push(align(1), ...wrapped(store.address.join('\n')));
+  if (store.address?.length) push(align(1), ...wrapped(store.address.join('\n'), width));
   push(align(1), text(''));
-  const when = new Date(r.date);
   push(
     align(0),
-    columns(when.toLocaleDateString(), when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })),
-    columns(r.number ? `Order ${r.number}` : 'Receipt', `${r.register} - ${r.cashier}`),
-    text('------------------------------------------'),
+    text(shopDateTime(r.date / 1000)),
+    columns(r.number ? `Order ${r.number}` : 'Receipt', `${r.register} - ${r.cashier}`, width),
+    text(divider),
   );
 
   for (const l of r.lines) {
-    push(columns(`${l.qty} x ${l.name}`, money(l.total)));
-    if (l.meta) push(...wrapped(`    ${l.meta}`));
-    if (l.discount > 0.005) push(columns(`    less discount`, `-${money(l.discount)}`));
+    push(columns(`${l.qty} x ${l.name}`, money(l.total), width));
+    if (l.meta) push(...wrapped(`    ${l.meta}`, width));
+    if (l.discount > eps) push(columns('    less discount', `-${money(l.discount)}`, width));
   }
-  push(text('------------------------------------------'));
+  push(text(divider));
   if (!r.gift) {
-    if (r.subtotal - r.discount > r.total - (r.prices_include_tax ? r.tax : 0) + 0.005 || r.discount > 0.005) {
-      push(columns('Subtotal', money(r.subtotal)));
-      if (r.discount > 0.005) push(columns('Discount', `-${money(r.discount)}`));
-      for (const c of r.coupons) push(columns(`  ${c.code}`, `-${money(c.discount)}`));
+    if (r.subtotal - r.discount > r.total - (r.prices_include_tax ? r.tax : 0) + eps || r.discount > eps) {
+      push(columns('Subtotal', money(r.subtotal), width));
+      if (r.discount > eps) push(columns('Discount', `-${money(r.discount)}`, width));
+      for (const c of r.coupons) push(columns(`  ${c.code}`, `-${money(c.discount)}`, width));
     }
     for (const t of r.taxes) {
-      push(columns(r.prices_include_tax ? `Includes ${t.label}` : t.label, money(t.amount)));
+      push(columns(r.prices_include_tax ? `Includes ${t.label}` : t.label, money(t.amount), width));
     }
-    if (r.delivery) push(columns(r.delivery.label || 'Delivery', money(r.delivery.amount)));
-    for (const f of r.fees ?? []) push(columns(f.label, money(f.amount)));
-    push(bold(true), size(2, 1), columns('TOTAL', money(r.total)), size(1, 1), bold(false));
+    if (r.delivery) push(columns(r.delivery.label || 'Delivery', money(r.delivery.amount), width));
+    for (const f of r.fees ?? []) push(columns(f.label, money(f.amount), width));
+    push(bold(true), size(2, 1), columns('TOTAL', money(r.total), width), size(1, 1), bold(false));
     for (const p of r.payments) {
-      push(columns(p.label, money(p.amount)));
-      if (p.tendered !== undefined && p.change !== undefined && p.change > 0.005) {
-        push(columns('    tendered', money(p.tendered)), columns('    change', money(p.change)));
+      push(columns(p.label, money(p.amount), width));
+      if (p.tendered !== undefined && p.change !== undefined && p.change > eps) {
+        push(columns('    tendered', money(p.tendered), width), columns('    change', money(p.change), width));
       }
     }
-    if (r.owed && r.owed > 0.005) push(columns('Still owed', money(r.owed)));
+    if (r.owed && r.owed > eps) push(columns('Still owed', money(r.owed), width));
   }
   if (r.fulfil) {
     push(text(''), bold(true), text(r.fulfil.how === 'collect' ? 'TO COLLECT' : 'TO DELIVER'), bold(false));
-    push(...wrapped(r.fulfil.to.join(', ')));
+    push(...wrapped(r.fulfil.to.join(', '), width));
   }
-  if (r.customer) push(columns('Customer', r.customer));
-  if (r.note) push(text(''), ...wrapped(`Note: ${r.note}`));
+  if (r.customer) push(columns('Customer', r.customer, width));
+  if (r.note) push(text(''), ...wrapped(`Note: ${r.note}`, width));
   if (r.copy) push(align(1), text('** COPY **'));
   if (r.gift) push(align(1), text('** GIFT RECEIPT **'));
-  if (store.footer) push(align(1), text(''), ...wrapped(store.footer));
+  if (store.footer) push(align(1), text(''), ...wrapped(store.footer, width));
   push(align(1), feed(3), cut());
   return out;
 }
@@ -197,6 +231,16 @@ export const printer = {
 let device: USBDevice | null = null;
 let endpoint: USBEndpoint | null = null;
 let interfaceNumber = -1;
+let alternateSetting = 0;
+
+function resetTransport(clearDevice = true) {
+  if (clearDevice) device = null;
+  endpoint = null;
+  interfaceNumber = -1;
+  alternateSetting = 0;
+  printer.connected.value = false;
+  printer.name.value = null;
+}
 
 /**
  * Ask the user to pick the printer (a browser gesture is required for WebUSB
@@ -204,64 +248,83 @@ let interfaceNumber = -1;
  * but reconnecting on boot still needs one tap on the pill, so it is shown).
  */
 export async function connectPrinter(): Promise<boolean> {
-  if (!navigator.usb) return false;
+  if (typeof navigator === 'undefined' || !navigator.usb) return false;
+  let picked: USBDevice | null = null;
   try {
-    device = await navigator.usb.requestDevice({ filters: [{ classCode: 7 }] }); // 7 = printer class
+    picked = await navigator.usb.requestDevice({ filters: [{ classCode: 7 }] }); // 7 = printer class
   } catch {
-    return false; // the user closed the picker
+    // Fallback picker when class-7 yields nothing (e.g. vendor-specific 0xFF printers).
+    try {
+      picked = await navigator.usb.requestDevice({ filters: [] });
+    } catch {
+      return false; // the user closed the picker
+    }
   }
+  resetTransport(false);
+  device = picked;
   return await openDevice();
 }
 
 async function openDevice(): Promise<boolean> {
   if (!device) return false;
+  endpoint = null;
+  interfaceNumber = -1;
+  alternateSetting = 0;
   try {
     await device.open();
     if (device.configuration === null) await device.selectConfiguration(1);
-    await device.claimInterface(interfaceNumber === -1 ? findInterface(device) : interfaceNumber);
+    const ifaceNum = findInterface(device);
+    await device.claimInterface(ifaceNum);
+    if (alternateSetting > 0 && device.selectAlternateInterface) {
+      await device.selectAlternateInterface(ifaceNum, alternateSetting);
+    }
     printer.connected.value = true;
     printer.name.value = device.productName || 'USB printer';
     return true;
   } catch {
-    printer.connected.value = false;
+    resetTransport(true);
     return false;
   }
 }
 
 function findInterface(d: USBDevice): number {
-  for (const iface of d.configuration?.interfaces ?? []) {
-    for (const alt of iface.alternates) {
-      const ep = alt.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk');
-      if (ep) {
-        endpoint = ep;
-        interfaceNumber = iface.interfaceNumber;
-        return interfaceNumber;
+  const ifaces = d.configuration?.interfaces ?? [];
+  // Prefer printer-class (7) interfaces with a bulk OUT endpoint, then any bulk OUT interface across alternates.
+  for (const preferredClass of [7, null] as const) {
+    for (const iface of ifaces) {
+      for (const alt of iface.alternates) {
+        if (preferredClass !== null && alt.interfaceClass !== preferredClass) continue;
+        const ep = alt.endpoints.find((e) => e.direction === 'out' && e.type === 'bulk');
+        if (ep) {
+          endpoint = ep;
+          interfaceNumber = iface.interfaceNumber;
+          alternateSetting = alt.alternateSetting ?? 0;
+          return interfaceNumber;
+        }
       }
     }
   }
   // Some cheap printers expose a vendor-specific interface instead of class 7.
-  return d.configuration?.interfaces?.[0]?.interfaceNumber ?? 0;
+  return ifaces[0]?.interfaceNumber ?? 0;
 }
 
-navigator.usb?.addEventListener?.('connect', async (e) => {
-  if (!device && (e as USBConnectionEvent).device.configuration?.interfaces?.some((i) => i.alternates.some((a) => a.interfaceClass === 7))) {
-    device = (e as USBConnectionEvent).device;
-    await openDevice();
-  }
-});
-navigator.usb?.addEventListener?.('disconnect', () => {
-  if (device) {
-    device = null;
-    endpoint = null;
-    interfaceNumber = -1;
-    printer.connected.value = false;
-    printer.name.value = null;
-  }
-});
+if (typeof navigator !== 'undefined') {
+  navigator.usb?.addEventListener?.('connect', async (e) => {
+    if (!device && (e as USBConnectionEvent).device.configuration?.interfaces?.some((i) => i.alternates.some((a) => a.interfaceClass === 7))) {
+      device = (e as USBConnectionEvent).device;
+      await openDevice();
+    }
+  });
+  navigator.usb?.addEventListener?.('disconnect', (e) => {
+    if (device && (e as USBConnectionEvent).device === device) {
+      resetTransport(true);
+    }
+  });
+}
 
 /** Reconnect a previously paired printer on boot, without a picker. */
 export async function resumePrinter(): Promise<void> {
-  if (!navigator.usb) return;
+  if (typeof navigator === 'undefined' || !navigator.usb) return;
   try {
     const devices = await navigator.usb.getDevices();
     const prior = devices[0];
@@ -278,7 +341,7 @@ export async function printBytes(bytes: number[]): Promise<boolean> {
   if (!device || !printer.connected.value) return false;
   try {
     const data = new Uint8Array(bytes);
-    if (device.opened === false) await openDevice();
+    if (device.opened === false && !(await openDevice())) return false;
     // Send in 4KB chunks: some printers' buffers choke on larger transfers.
     for (let i = 0; i < data.length; i += 4096) {
       await device.transferOut(endpoint?.endpointNumber ?? 1, data.slice(i, i + 4096));
@@ -291,7 +354,7 @@ export async function printBytes(bytes: number[]): Promise<boolean> {
 }
 
 /** The one-tap path: receipt to paper, then the drawer if asked. */
-export async function printReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string }): Promise<boolean> {
+export async function printReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string; width?: '80' | '58' | 'a4' }): Promise<boolean> {
   return await printBytes(escposReceipt(r, store));
 }
 

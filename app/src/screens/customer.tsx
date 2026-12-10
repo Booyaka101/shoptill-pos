@@ -6,7 +6,7 @@ import { boot, cart, online, queue } from '../state';
 import { shopDate } from '../time';
 import { pollToPack } from '../sync';
 import { Modal, Spinner } from '../ui';
-import { OrderDetail } from './orders';
+import { OrderDetail, STATUSES } from './orders';
 
 const label = (c: Customer) => `${c.first_name} ${c.last_name}`.trim() || c.email;
 
@@ -224,7 +224,7 @@ function CustomerDetail({ customer, onClose }: { customer: Customer; onClose: ()
             <button class="row-button grow" onClick={() => setOpen(o.id)}>
               <strong>#{o.number}</strong>
               <span class="muted">{o.date ? shopDate(o.date) : ''}</span>
-              <span class={`status ${o.status}`}>{o.status}</span>
+              <span class={`status ${o.status}`}>{STATUSES[o.status] ?? o.status}</span>
               <strong class="num">{money(o.total)}</strong>
             </button>
           </li>

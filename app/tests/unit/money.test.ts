@@ -75,6 +75,17 @@ describe('quickCash', () => {
     expect(quickCash(47500)).toEqual([47500, 48000, 50000]);
     expect(quickCash(45000)).toEqual([45000, 46000, 50000]);
   });
+
+  it('handles due <= 0, sub-unit amounts, and 0-decimal JPY notes', () => {
+    expect(quickCash(0)).toEqual([]);
+    expect(quickCash(-5)).toEqual([]);
+    expect(quickCash(Number.NaN)).toEqual([]);
+    expect(quickCash(0.5)).toEqual([0.5, 1, 2, 5, 10]);
+    expect(quickCash(1)).toEqual([1, 2, 5, 10, 20]);
+    setCurrency(jpy);
+    expect(quickCash(1500)).toEqual([1500, 1600, 2000, 5000, 10000]);
+    expect(quickCash(800)).toEqual([800, 1000, 5000, 10000]);
+  });
 });
 
 describe('round', () => {

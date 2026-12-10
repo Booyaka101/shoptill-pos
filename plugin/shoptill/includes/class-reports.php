@@ -40,9 +40,11 @@ final class Reports {
 			)
 		);
 
-		$by_method  = array();
-		$by_product = array();
-		$by_cashier = array();
+		$by_method         = array();
+		$by_product        = array();
+		$by_cashier        = array();
+		$costed_net_ex_tax = 0.0;
+		$decimals          = wc_get_price_decimals();
 		$totals     = array(
 			'orders'      => 0,
 			'items'       => 0,
@@ -79,7 +81,7 @@ final class Reports {
 			$fees = 0.0;
 			foreach ( $order->get_fees() as $fee ) {
 				$fees += (float) $fee->get_total() + (float) $fee->get_total_tax();
-				if ( 'Tip' === $fee->get_name() ) {
+				if ( 'yes' === $fee->get_meta( Orders::META_TIP ) || 'Tip' === $fee->get_name() ) {
 					$totals['tips'] += (float) $fee->get_total();
 				}
 			}
@@ -121,9 +123,10 @@ final class Reports {
 						$by_product[ $key ]['uncosted'] = true;
 					} else {
 						// Net of returns, like the day's totals, so the table's column adds up to them.
-						$kept = max( 0, $item->get_quantity() - $returned );
-						$by_product[ $key ]['cost'] += $cost * $kept;
-						$totals['cost'] += $cost * $kept;
+						$kept                         = max( 0, $item->get_quantity() - $returned );
+						$by_product[ $key ]['cost']  += $cost * $kept;
+						$totals['cost']              += $cost * $kept;
+						$costed_net_ex_tax           += max( 0.0, (float) $item->get_total() - (float) $order->get_total_refunded_for_item( $item->get_id() ) );
 					}
 				}
 			}
@@ -192,13 +195,22 @@ final class Reports {
 				)
 			);
 			// One query for which of the refunded orders were till sales, rather than loading each one.
-			$pos = $parents ? wc_get_orders(
+			$pos     = $parents ? wc_get_orders(
 				array(
 					'created_via' => Plugin::SOURCE,
 					'post__in'    => $parents,
 					'type'        => 'shop_order',
 					'limit'       => -1,
 					'return'      => 'ids',
+				)
+			) : array();
+			$trashed = $parents ? wc_get_orders(
+				array(
+					'post__in' => $parents,
+					'status'   => array( 'trash' ),
+					'type'     => 'shop_order',
+					'limit'    => -1,
+					'return'   => 'ids',
 				)
 			) : array();
 			// A refund with no register of its own was given in wp-admin; it still counts against
@@ -226,6 +238,9 @@ final class Reports {
 				}
 			}
 			foreach ( $refunds as $refund ) {
+				if ( in_array( $refund->get_parent_id(), $trashed, true ) ) {
+					continue;
+				}
 				// A web order refunded at the till paid its cash out of the drawer too.
 				$at_till = in_array( $refund->get_parent_id(), $pos, true ) || isset( $own_register[ $refund->get_id() ] );
 				if ( ! $at_till ) {
@@ -245,7 +260,7 @@ final class Reports {
 				}
 				// What came off a debt was never in the drawer, so only the rest counts against a method.
 				$paid_back = $amount - Orders::off_owed( $refund );
-				if ( $paid_back > 0.001 ) {
+				if ( $paid_back > 0.1 * pow( 10, -$decimals ) ) {
 					$method = $refund->get_meta( Orders::META_REFUND_BY );
 					$method = $method ? $method : 'unrecorded';
 					self::add( $by_method, $method, $methods[ $method ] ?? __( 'Not recorded', 'shoptill' ), 0, $paid_back );
@@ -274,14 +289,13 @@ final class Reports {
 		}
 
 		$totals['net'] = $totals['gross'] - $totals['refunds'];
-		$decimals      = wc_get_price_decimals();
 		foreach ( array( 'gross', 'tax', 'discounts', 'refunds', 'net', 'owed', 'repaid', 'web_refunds', 'paid_in', 'paid_out', 'shipping', 'tips' ) as $key ) {
 			$totals[ $key ] = round( $totals[ $key ], $decimals );
 		}
 		if ( $with_costs ) {
 			$totals['cost']     = round( $totals['cost'], $decimals );
 			$totals['uncosted'] = round( $totals['uncosted'], $decimals );
-			$totals['profit']   = round( $totals['net'] - $totals['cost'], $decimals );
+			$totals['profit']   = round( $costed_net_ex_tax - $totals['cost'], $decimals );
 		} else {
 			unset( $totals['cost'], $totals['uncosted'] );
 			foreach ( $by_product as &$row ) {

@@ -1,9 +1,11 @@
 # Bundled third-party software
 
 The till bundle includes the following runtime components. Their licenses
-remain in effect alongside ShopTill's GPL-2.0-or-later license. Build and test
-dependencies are listed separately in `app/package-lock.json` in the source
-repository and retain the licenses distributed with those packages.
+remain in effect alongside ShopTill's GPL-2.0-or-later license. Source code
+and build/test dependencies are published in `app/package-lock.json` in the
+public repository at https://github.com/Booyaka101/shoptill-pos (rebuild with
+`cd app && npm ci && npm run build`) and retain the licenses distributed with
+those packages.
 
 ## Preact
 

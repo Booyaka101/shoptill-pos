@@ -144,7 +144,7 @@ final class Costs {
 				continue;
 			}
 			// The filter WPFactory's own stamping applies, so shops that adjust costs there are followed.
-			$cost = apply_filters( 'wpfcogs_order_item_cost', $cost, $product->get_id(), $item->get_id(), $item );
+			$cost = apply_filters( 'wpfcogs_order_item_cost', $cost, $product->get_id(), $item->get_id(), $item ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Integrates with WPFactory Cost of Goods filter.
 			$item->update_meta_data( self::item_key(), (float) $cost );
 			$item->save();
 			$stamped = true;

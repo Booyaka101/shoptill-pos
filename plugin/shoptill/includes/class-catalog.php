@@ -34,8 +34,12 @@ final class Catalog {
 			'order'    => 'ASC',
 			'paginate' => true,
 		);
-		$where = static function ( $sql ) use ( $after, $modified_after ) {
+		$where = static function ( $sql, $query ) use ( $after, $modified_after ) {
 			global $wpdb;
+			$types = (array) $query->get( 'post_type' );
+			if ( ! array_intersect( $types, array( 'product', 'product_variation' ) ) ) {
+				return $sql;
+			}
 			if ( null !== $after ) {
 				$sql .= $wpdb->prepare( " AND {$wpdb->posts}.ID > %d", $after );
 			}
@@ -47,7 +51,7 @@ final class Catalog {
 			return $sql;
 		};
 		if ( null !== $after || $modified_after ) {
-			add_filter( 'posts_where', $where );
+			add_filter( 'posts_where', $where, 10, 2 );
 		}
 		try {
 			$result = wc_get_products( $args );
@@ -100,8 +104,16 @@ final class Catalog {
 			return array();
 		}
 		// Same rule as is_sellable(), in one query: a disabled variation is stored as private.
-		$variations = $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'product_variation' AND post_status = 'publish' AND post_parent IN (" . implode( ',', $ids ) . ')' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		return array_values( array_merge( $ids, array_map( 'intval', $variations ) ) );
+		$variations = array();
+		foreach ( array_chunk( $ids, 1000 ) as $chunk ) {
+			$placeholders = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Dynamic %d placeholder list built from sanitized integers.
+			$found = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'product_variation' AND post_status = 'publish' AND post_parent IN ({$placeholders})", $chunk ) );
+			if ( $found ) {
+				$variations = array_merge( $variations, array_map( 'intval', $found ) );
+			}
+		}
+		return array_values( array_merge( $ids, $variations ) );
 	}
 
 	/**
@@ -173,7 +185,7 @@ final class Catalog {
 			}
 		}
 
-		$class_names = array( '' => __( 'Standard', 'woocommerce' ) );
+		$class_names = array( '' => __( 'Standard', 'shoptill' ) );
 		foreach ( WC_Tax::get_tax_classes() as $name ) {
 			$class_names[ sanitize_title( $name ) ] = $name;
 		}

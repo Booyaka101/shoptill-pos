@@ -1,14 +1,14 @@
 import { Fragment } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { boot, cart, failedCount, online, openToPack, pendingCount, queue, register, screen, syncing, toast, toPack, type Screen } from './state';
-import { chooseRegister, signedIn, updateReady } from './sync';
+import { chooseRegister, signedIn, signOut, updateReady } from './sync';
 import { Login } from './screens/login';
 import { Orders } from './screens/orders';
 import { PrintRoot } from './screens/receipt';
 import { Reports } from './screens/reports';
 import { Sell } from './screens/sell';
 import { Settings } from './screens/settings';
-import { Spinner } from './ui';
+import { ConfirmHost, Spinner } from './ui';
 
 const NAV: [Screen, string][] = [
   ['sell', 'Sell'],
@@ -28,6 +28,9 @@ function RegisterPicker() {
             {r.outlet && <span class="muted">{r.outlet}</span>}
           </button>
         ))}
+        <button type="button" class="link" onClick={() => void signOut()}>
+          Sign out
+        </button>
       </div>
     </main>
   );
@@ -62,9 +65,30 @@ function SyncStatus() {
 }
 
 export function App() {
-  if (signedIn.value === null) return <main class="login"><Spinner /></main>;
-  if (!signedIn.value) return <Login />;
-  if (!register.value) return <RegisterPicker />;
+  if (signedIn.value === null) {
+    return (
+      <>
+        <main class="login"><Spinner /></main>
+        <ConfirmHost />
+      </>
+    );
+  }
+  if (!signedIn.value) {
+    return (
+      <>
+        <Login />
+        <ConfirmHost />
+      </>
+    );
+  }
+  if (!register.value) {
+    return (
+      <>
+        <RegisterPicker />
+        <ConfirmHost />
+      </>
+    );
+  }
   const waiting = toPack.value.web + toPack.value.later;
 
   return (
@@ -132,6 +156,7 @@ export function App() {
       </div>
       <div role="alert">{toast.value?.kind === 'error' && <div class="toast error">{toast.value.text}</div>}</div>
       <PrintRoot />
+      <ConfirmHost />
     </>
   );
 }

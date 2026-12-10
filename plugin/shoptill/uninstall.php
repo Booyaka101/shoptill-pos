@@ -15,7 +15,14 @@ global $wpdb;
 // First, so a timeout further down can't leave logins behind with nothing confining them.
 ShopTill\Auth::revoke_all();
 
-$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE 'shoptill\_%' OR option_name LIKE '\_transient\_shoptill\_%' OR option_name LIKE '\_transient\_timeout\_shoptill\_%'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+	$wpdb->prepare(
+		"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
+		$wpdb->esc_like( 'shoptill_' ) . '%',
+		$wpdb->esc_like( '_transient_shoptill_' ) . '%',
+		$wpdb->esc_like( '_transient_timeout_shoptill_' ) . '%'
+	)
+);
 
 delete_post_meta_by_key( ShopTill\Catalog::META_HIDDEN );
 

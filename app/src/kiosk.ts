@@ -8,6 +8,7 @@
  */
 import { signal, effect } from '@preact/signals';
 import { getKv, setKv } from './db';
+import { checkingOut, online } from './state';
 import { signOut } from './sync';
 
 export const kiosk = signal(false);
@@ -40,17 +41,15 @@ document.addEventListener('visibilitychange', () => keepAwake(kiosk.value));
 
 let cursorTimer = 0;
 let signoutTimer = 0;
-let idleAt = 0;
 
 const armIdle = () => {
   document.documentElement.classList.remove('cursor-idle');
   clearTimeout(cursorTimer);
   clearTimeout(signoutTimer);
   cursorTimer = window.setTimeout(() => document.documentElement.classList.add('cursor-idle'), IDLE_CURSOR_MS);
-  if (idleSignout.value && bootReady()) {
-    idleAt = Date.now();
+  if (idleSignout.value && bootReady() && !checkingOut.value && online.value) {
     signoutTimer = window.setTimeout(async () => {
-      if (!idleSignout.value || !bootReady()) return;
+      if (!idleSignout.value || !bootReady() || checkingOut.value || !online.value) return;
       await signOut();
     }, IDLE_SIGNOUT_MS);
   }
@@ -119,7 +118,12 @@ export function startKiosk() {
   effect(() => {
     if (restored) void setKv('idleSignout', idleSignout.value);
   });
-  armIdle();
+  effect(() => {
+    void idleSignout.value;
+    void checkingOut.value;
+    void online.value;
+    armIdle();
+  });
 }
 
 let restored = false;

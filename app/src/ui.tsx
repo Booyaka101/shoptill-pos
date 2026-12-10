@@ -1,9 +1,13 @@
+import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
+import { createPortal } from 'preact/compat';
 import { useEffect, useRef } from 'preact/hooks';
 import { listenForScans, SCAN_GAP } from './barcode';
 import { uid } from './cart';
+import { getKv, setKv } from './db';
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])';
 
 export function Modal(props: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean; footer?: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -34,7 +38,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
   }, []);
   // Only a press that starts on the backdrop closes it, not a text selection dragged out of the dialog.
   const downOnBackdrop = useRef(false);
-  return (
+  const content = (
     <div
       class="overlay"
       onMouseDown={(e) => (downOnBackdrop.current = e.target === e.currentTarget)}
@@ -52,6 +56,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
       </div>
     </div>
   );
+  return typeof document !== 'undefined' && document.body ? createPortal(content, document.body) : content;
 }
 
 const KEYS = ['7', '8', '9', '4', '5', '6', '1', '2', '3', '00', '0', '⌫'];
@@ -143,22 +148,127 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
 export const centsToAmount = (cents: string, decimals: number) => Number(cents || '0') / 10 ** decimals;
 export const amountToCents = (amount: number, decimals: number) => String(Math.round(amount * 10 ** decimals) || '');
 
-const unanswered = new Map<string, { body: string; id: string }>();
+export interface ConfirmOptions {
+  title?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  /** When true, shows only a single acknowledgement button (replaces window.alert). */
+  alert?: boolean;
+}
+
+interface PendingConfirm {
+  message: string;
+  options: ConfirmOptions;
+  resolve: (ok: boolean) => void;
+}
+
+const confirmQueue = signal<PendingConfirm[]>([]);
+
+/** Shows an accessible in-app confirmation (or alert) dialog and resolves with the user's choice. */
+export function confirmAction(message: string, options: ConfirmOptions = {}): Promise<boolean> {
+  return new Promise((resolve) => {
+    confirmQueue.value = [...confirmQueue.value, { message, options, resolve }];
+  });
+}
+
+/** Renders the active confirmation dialog queued via `confirmAction()`. */
+export function ConfirmHost() {
+  const current = confirmQueue.value[0];
+  if (!current) return null;
+  const { message, options, resolve } = current;
+  const finish = (ok: boolean) => {
+    confirmQueue.value = confirmQueue.value.slice(1);
+    resolve(ok);
+  };
+  const title = options.title ?? (options.alert ? 'Notice' : 'Confirm');
+  const confirmLabel = options.confirmLabel ?? (options.alert ? 'OK' : 'Confirm');
+  const cancelLabel = options.cancelLabel ?? 'Cancel';
+  return (
+    <Modal
+      title={title}
+      onClose={() => finish(false)}
+      footer={
+        <>
+          {!options.alert && (
+            <button type="button" autofocus={!!options.danger} onClick={() => finish(false)}>
+              {cancelLabel}
+            </button>
+          )}
+          <button type="button" class={options.danger ? 'danger' : 'primary'} autofocus={!options.danger} onClick={() => finish(true)}>
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <p>{message}</p>
+    </Modal>
+  );
+}
+
+const REQUEST_IDS_KV = 'requestIds';
+const REQUEST_ID_TTL_MS = 24 * 60 * 60 * 1000;
+type UnansweredEntry = { body: string; id: string; at: number };
+const unanswered = new Map<string, UnansweredEntry>();
+let requestIdsLoaded = false;
+
+function pruneUnanswered(now = Date.now()) {
+  for (const [scope, entry] of unanswered) {
+    if (now - entry.at > REQUEST_ID_TTL_MS) unanswered.delete(scope);
+  }
+}
+
+function persistUnanswered() {
+  if (typeof indexedDB === 'undefined') return;
+  pruneUnanswered();
+  void setKv(REQUEST_IDS_KV, Object.fromEntries(unanswered)).catch(() => {});
+}
+
+/** Loads persisted unanswered idempotency keys from IndexedDB so retries survive a page reload. */
+export async function restoreRequestIds(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const saved = await getKv<Record<string, UnansweredEntry>>(REQUEST_IDS_KV);
+    requestIdsLoaded = true;
+    if (!saved || typeof saved !== 'object') return;
+    const now = Date.now();
+    for (const [scope, entry] of Object.entries(saved)) {
+      if (!unanswered.has(scope) && entry && typeof entry.body === 'string' && typeof entry.id === 'string' && now - (entry.at ?? 0) <= REQUEST_ID_TTL_MS) {
+        unanswered.set(scope, { body: entry.body, id: entry.id, at: entry.at });
+      }
+    }
+  } catch {
+    // Best-effort hydration; in-memory keys still work if storage is unavailable.
+  }
+}
 
 /**
  * The same id for the same request sent again, so a retry after a lost answer isn't made twice, even from
- * the dialog opened again. Once it is answered, the same request made later is a new one.
+ * the dialog opened again or after a page reload. Once it is answered, the same request made later is a new one.
  */
 export function requestIds(scope: string) {
+  if (!requestIdsLoaded) {
+    requestIdsLoaded = true;
+    void restoreRequestIds();
+  }
   return {
     id(body: object) {
       const key = JSON.stringify(body);
       let last = unanswered.get(scope);
-      if (last?.body !== key) unanswered.set(scope, (last = { body: key, id: uid() }));
+      if (last?.body !== key) {
+        last = { body: key, id: uid(), at: Date.now() };
+        unanswered.set(scope, last);
+        persistUnanswered();
+      }
       return last.id;
     },
     // Only the request that was answered, not a different one started while it was on its way.
-    answered: (id: string) => unanswered.get(scope)?.id === id && unanswered.delete(scope),
+    answered(id: string) {
+      if (unanswered.get(scope)?.id !== id) return false;
+      unanswered.delete(scope);
+      persistUnanswered();
+      return true;
+    },
   };
 }
 
