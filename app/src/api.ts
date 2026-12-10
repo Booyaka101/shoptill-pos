@@ -1,4 +1,6 @@
 import type { ScaleBarcodeRule } from './barcode';
+import type { FiscalLedgerEntry, FiscalReceiptInfo, FiscalVerifyResult, ReprintResponse, TaxBreakdownRow } from './fiscal/types';
+import type { PaymentAdapterInfo, PaymentIntentResult } from './payments/types';
 import type { TaxConfig } from './totals';
 
 declare global {
@@ -277,6 +279,10 @@ export interface Payment {
   tendered?: number;
   change?: number;
   reference?: string;
+  terminal_tip?: number;
+  surcharge?: number;
+  adapter_id?: string;
+  intent_id?: string;
 }
 
 export interface OrderItem {
@@ -339,6 +345,8 @@ export interface Order extends OrderSummary {
     credit_note?: CreditNotePayload;
   }[];
   credit_note?: CreditNotePayload;
+  fiscal?: FiscalReceiptInfo;
+  tax_breakdown?: TaxBreakdownRow[];
   remaining_refund: number;
   /** Still to pay on a sale put on account or synced underpaid. */
   owed: number;
@@ -573,4 +581,26 @@ export const api = {
     request<{ shift: ShiftRecord }>(`shifts/${id}/close`, { body }),
   shifts: (registerId?: string, limit = 20) =>
     request<{ shifts: ShiftRecord[] }>(`shifts?limit=${limit}${registerId ? `&register_id=${encodeURIComponent(registerId)}` : ''}`),
+  reprintOrder: (id: number) => request<ReprintResponse>(`orders/${id}/reprint`, { body: {} }),
+  fiscalLedger: (registerId?: string, limit = 50) =>
+    request<{ entries: FiscalLedgerEntry[] }>(`fiscal/ledger?limit=${limit}${registerId ? `&register_id=${encodeURIComponent(registerId)}` : ''}`),
+  fiscalVerify: (registerId?: string) =>
+    request<FiscalVerifyResult>(`fiscal/verify${registerId ? `?register_id=${encodeURIComponent(registerId)}` : ''}`),
+  paymentAdapters: () => request<{ adapters: PaymentAdapterInfo[] }>('payments/adapters'),
+  createPaymentIntent: (body: {
+    adapter_id: string;
+    amount: number;
+    currency?: string;
+    register_id?: string;
+    client_id?: string;
+    metadata?: Record<string, unknown>;
+  }) => request<PaymentIntentResult>('payments/intents', { body }),
+  getPaymentIntent: (adapterId: string, id: string) =>
+    request<PaymentIntentResult>(`payments/intents/${encodeURIComponent(id)}?adapter_id=${encodeURIComponent(adapterId)}`),
+  cancelPaymentIntent: (adapterId: string, id: string) =>
+    request<PaymentIntentResult>(`payments/intents/${encodeURIComponent(id)}/cancel`, { body: { adapter_id: adapterId } }),
+  paymentToken: (adapterId: string, registerId?: string) =>
+    request<{ token: string; expires_at?: number }>('payments/token', {
+      body: { adapter_id: adapterId, ...(registerId ? { register_id: registerId } : {}) },
+    }),
 };

@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { api } from '../api';
 import { emptyCart, uid, wireLines } from '../cart';
 import { clearCheckoutSession, saveCheckoutSession, type Receipt } from '../db';
-import { kick, printer } from '../escpos';
+import { kick, printer, type ThermalReceipt } from '../escpos';
 import { t, tn } from '../i18n';
 import { applyCashRounding, decimals, money, parseAmount, quickCash, round } from '../money';
+import { createQrPollingAdapter, listPaymentAdapters, type ClientPaymentAdapter, type PaymentIntentResult, type PaymentIntentState } from '../payments';
 import { autoPrint } from '../prefs';
+import { qrToSvg } from '../qr';
 import { boot, cart, cartTotals, checkingOut, heldCart, notify, online, publishCustomerDisplay, register, acquireCheckoutLock, releaseCheckoutLock } from '../state';
 import { saleChime } from '../sound';
 import { enqueue, shopNow } from '../sync';
@@ -20,6 +23,10 @@ interface Tender {
   tendered?: number;
   change?: number;
   reference?: string;
+  adapter_id?: string;
+  intent_id?: string;
+  terminal_tip?: number;
+  surcharge?: number;
 }
 
 export function Checkout({ onClose }: { onClose: () => void }) {
@@ -44,18 +51,42 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const [customTipInput, setCustomTipInput] = useState('');
   const showTips = !!boot.value?.tips && payments.length === 0;
   const tipTotal = round(tot.total + tip);
+  const terminalTips = round(payments.reduce((s, p) => s + (p.terminal_tip ?? 0), 0));
+  const surcharges = round(payments.reduce((s, p) => s + (p.surcharge ?? 0), 0));
   const paid = round(payments.reduce((s, p) => s + p.amount, 0));
   const remaining = round(tipTotal - paid);
   const { cashDue, roundingDiff } = applyCashRounding(remaining, boot.value?.cash_rounding);
-  const activeDue = method === 'cash' && remaining > 0 ? cashDue : remaining;
+  const [adapters, setAdapters] = useState<ClientPaymentAdapter[]>(() => listPaymentAdapters());
+  const [selectedAdapter, setSelectedAdapter] = useState<ClientPaymentAdapter | null>(null);
+  const [adapterRun, setAdapterRun] = useState<{ state: PaymentIntentState; intentId?: string; qrData?: string; error?: string; busy: boolean } | null>(null);
+  const adapterAbort = useRef<AbortController | null>(null);
+  const activeDue = !selectedAdapter && method === 'cash' && remaining > 0 ? cashDue : remaining;
   const [cents, setCents] = useState(amountToCents(activeDue, dp));
   useEffect(() => {
     if (!payments.length) setCents(amountToCents(activeDue, dp));
-  }, [tipTotal, method, boot.value?.cash_rounding]);
-  const [done, setDone] = useState<{ receipt: Receipt; change: number } | null>(null);
+  }, [tipTotal, method, selectedAdapter?.id, boot.value?.cash_rounding]);
+  useEffect(() => {
+    if (!online.value) return;
+    api
+      .paymentAdapters()
+      .then(({ adapters: server }) => {
+        if (!server?.length) return;
+        setAdapters((prev) => {
+          const known = new Set(prev.map((a) => a.id));
+          const next = [...prev];
+          for (const info of server) {
+            if (!known.has(info.id)) next.push(createQrPollingAdapter(info));
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+  }, [online.value]);
+  const [done, setDone] = useState<{ receipt: ThermalReceipt; change: number } | null>(null);
   useEffect(() => {
     checkingOut.value = true;
     return () => {
+      adapterAbort.current?.abort();
       checkingOut.value = false;
       releaseCheckoutLock();
     };
@@ -152,9 +183,13 @@ export function Checkout({ onClose }: { onClose: () => void }) {
       const lines = wireLines(c, dp);
       const couponTotal = phpRound(Object.values(c.couponDiscounts).reduce((s, d) => s + d, 0), dp);
       const isExempt = !!(c.taxExempt?.exempt || c.customer?.is_vat_exempt);
-      const receiptTotal = round(tipTotal + cashRoundingDelta);
+      const allTerminalTips = round(all.reduce((s, p) => s + (p.terminal_tip ?? 0), 0));
+      const allSurcharges = round(all.reduce((s, p) => s + (p.surcharge ?? 0), 0));
+      const receiptTotal = round(tipTotal + cashRoundingDelta + allTerminalTips + allSurcharges);
       const fees: { label: string; amount: number }[] = [];
       if (tip > 0) fees.push({ label: t('Tip'), amount: tip });
+      if (allTerminalTips > 0) fees.push({ label: t('Terminal tip'), amount: allTerminalTips });
+      if (allSurcharges > 0) fees.push({ label: t('Surcharge'), amount: allSurcharges });
       if (cashRoundingDelta !== 0) fees.push({ label: t('Cash rounding'), amount: cashRoundingDelta });
       const receipt: Receipt = {
         client_id: clientId,
@@ -209,7 +244,16 @@ export function Checkout({ onClose }: { onClose: () => void }) {
             fulfil: c.fulfil?.how,
             ship_to: c.fulfil?.how === 'deliver' ? c.fulfil.to : undefined,
             delivery_charge: c.fulfil?.how === 'deliver' && c.fulfil.charge ? c.fulfil.charge : undefined,
-            payments: all.map(({ method, amount, tendered, reference }) => ({ method, amount, tendered, reference })),
+            payments: all.map(({ method, amount, tendered, reference, adapter_id, intent_id, terminal_tip, surcharge }) => ({
+              method,
+              amount,
+              tendered,
+              reference,
+              ...(adapter_id ? { adapter_id } : {}),
+              ...(intent_id ? { intent_id } : {}),
+              ...(terminal_tip ? { terminal_tip } : {}),
+              ...(surcharge ? { surcharge } : {}),
+            })),
             created_at: shopNow(),
             offline: !online.value,
             expected_total: receiptTotal,
@@ -238,7 +282,18 @@ export function Checkout({ onClose }: { onClose: () => void }) {
         receipt,
       });
       saleChime();
-      setDone({ receipt, change: totalChange });
+      const thermalReceipt: ThermalReceipt = {
+        ...receipt,
+        taxBreakdown: tot.taxBreakdown.map((row) => ({
+          rate_id: row.id,
+          label: row.label,
+          rate: row.rate,
+          net: row.net,
+          tax: row.tax,
+          gross: row.gross,
+        })),
+      };
+      setDone({ receipt: thermalReceipt, change: totalChange });
     } catch (e) {
       finishing.current = false;
       setSaving(false);
@@ -277,8 +332,88 @@ export function Checkout({ onClose }: { onClose: () => void }) {
     const next = payments.filter((_, j) => j !== i);
     setPayments(next);
     const nextRem = round(tipTotal - next.reduce((s, p) => s + p.amount, 0));
-    const nextDue = method === 'cash' ? applyCashRounding(nextRem, boot.value?.cash_rounding).cashDue : nextRem;
+    const nextDue = !selectedAdapter && method === 'cash' ? applyCashRounding(nextRem, boot.value?.cash_rounding).cashDue : nextRem;
     suggest(nextDue);
+  };
+
+  const authorizeWithAdapter = async (adapter: ClientPaymentAdapter) => {
+    if (finishing.current || remaining <= 0 || adapterRun?.busy) return;
+    const requested = entered > 0 ? Math.min(entered, remaining) : remaining;
+    if (requested <= 0) return;
+    adapterAbort.current?.abort();
+    const abort = new AbortController();
+    adapterAbort.current = abort;
+    setAdapterRun({ state: 'pending', busy: true });
+    try {
+      let res: PaymentIntentResult = await adapter.authorize(
+        {
+          amount: requested,
+          currency: boot.value?.currency.code ?? 'USD',
+          registerId: register.value?.id,
+          clientId,
+        },
+        {
+          signal: abort.signal,
+          onStateChange: (state, info) => {
+            setAdapterRun((cur) => ({
+              state,
+              intentId: info?.intent_id ?? cur?.intentId,
+              qrData: info?.qr_data ?? cur?.qrData,
+              error: info?.error,
+              busy: state === 'pending' || state === 'awaiting_customer',
+            }));
+          },
+        },
+      );
+      if (res.state === 'authorized' && adapter.capture) {
+        res = await adapter.capture(res.intent_id);
+      }
+      if (res.state === 'authorized' || res.state === 'captured') {
+        const applied = Math.min(round(res.amount || requested), remaining);
+        const tTip = res.terminal_tip && res.terminal_tip > 0 ? round(res.terminal_tip) : 0;
+        const sur = res.surcharge && res.surcharge > 0 ? round(res.surcharge) : 0;
+        const tender: Tender = {
+          method: adapter.id,
+          label: adapter.label,
+          amount: applied,
+          reference: res.reference || res.intent_id,
+          adapter_id: adapter.id,
+          intent_id: res.intent_id,
+          ...(tTip ? { terminal_tip: tTip } : {}),
+          ...(sur ? { surcharge: sur } : {}),
+        };
+        const next = [...payments, tender];
+        const left = round(tipTotal - next.reduce((s, p) => s + p.amount, 0));
+        setPayments(next);
+        setAdapterRun(null);
+        setSelectedAdapter(null);
+        if (left <= 0) void finish(next);
+        else suggest(left);
+        return;
+      }
+      setAdapterRun({
+        state: res.state,
+        intentId: res.intent_id,
+        qrData: res.qr_data,
+        error: res.error || (res.state === 'cancelled' ? t('Payment cancelled.') : t('Payment failed.')),
+        busy: false,
+      });
+    } catch (err) {
+      setAdapterRun({
+        state: 'failed',
+        error: err instanceof Error ? err.message : String(err),
+        busy: false,
+      });
+    }
+  };
+
+  const cancelAdapterRun = async () => {
+    const cur = adapterRun;
+    adapterAbort.current?.abort();
+    if (cur?.intentId && selectedAdapter?.cancel) {
+      await selectedAdapter.cancel(cur.intentId).catch(() => {});
+    }
+    setAdapterRun(null);
   };
 
   const entered = centsToAmount(cents, dp);
@@ -349,11 +484,23 @@ export function Checkout({ onClose }: { onClose: () => void }) {
                   <span class="num">{money(tip)}</span>
                 </li>
               )}
+              {terminalTips > 0 && (
+                <li class="muted">
+                  <span>{t('Terminal tip')}</span>
+                  <span class="num">{money(terminalTips)}</span>
+                </li>
+              )}
+              {surcharges > 0 && (
+                <li class="muted">
+                  <span>{t('Surcharge')}</span>
+                  <span class="num">{money(surcharges)}</span>
+                </li>
+              )}
             </ul>
           </details>
           {showTips && (
             <div class="tips">
-              <p class="muted small" style="margin:0">{t('Add a tip?')}</p>
+              <p class="muted small">{t('Add a tip?')}</p>
               <div class="quick">
                 <button class={!customTipOpen && tip === 0 ? 'active' : ''} aria-pressed={!customTipOpen && tip === 0} onClick={() => (setCustomTipOpen(false), setTip(0))}>{t('No tip')}</button>
                 <button class={tip === round(tot.total * 0.1) ? 'active' : ''} aria-pressed={tip === round(tot.total * 0.1)} onClick={() => (setCustomTipOpen(false), setTip(round(tot.total * 0.1)))}>10%</button>
@@ -366,7 +513,6 @@ export function Checkout({ onClose }: { onClose: () => void }) {
               {customTipOpen && (
                 <form
                   class="inline"
-                  style="margin-top:0.4rem"
                   onSubmit={(e) => {
                     e.preventDefault();
                     const v = parseAmount(customTipInput);
@@ -389,8 +535,33 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           )}
           <div class="methods">
             {methods.map(([key, label]) => (
-              <button key={key} class={method === key ? 'method active' : 'method'} aria-pressed={method === key} onClick={() => setMethod(key)}>
+              <button
+                key={key}
+                class={!selectedAdapter && method === key ? 'method active' : 'method'}
+                aria-pressed={!selectedAdapter && method === key}
+                onClick={() => {
+                  adapterAbort.current?.abort();
+                  setSelectedAdapter(null);
+                  setAdapterRun(null);
+                  setMethod(key);
+                }}
+              >
                 {label}
+              </button>
+            ))}
+            {adapters.map((a) => (
+              <button
+                key={`adapter:${a.id}`}
+                type="button"
+                class={selectedAdapter?.id === a.id ? 'method active' : 'method'}
+                aria-pressed={selectedAdapter?.id === a.id}
+                onClick={() => {
+                  adapterAbort.current?.abort();
+                  setAdapterRun(null);
+                  setSelectedAdapter(a);
+                }}
+              >
+                {a.label}
               </button>
             ))}
           </div>
@@ -398,8 +569,8 @@ export function Checkout({ onClose }: { onClose: () => void }) {
             <span>{payments.length ? t('Left to pay') : t('To pay')}</span>
             <strong>{money(activeDue)}</strong>
           </div>
-          {method === 'cash' && Math.abs(roundingDiff) > 0 && remaining > 0 && (
-            <p class="muted small" style="margin:0">
+          {!selectedAdapter && method === 'cash' && Math.abs(roundingDiff) > 0 && remaining > 0 && (
+            <p class="muted small cash-rounding-note">
               {t('Cash rounding: {diff}', { diff: `${roundingDiff > 0 ? '+' : '−'}${money(Math.abs(roundingDiff))}` })}
             </p>
           )}
@@ -416,7 +587,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
               ))}
             </ul>
           )}
-          {remaining <= 0 ? null : method === 'cash' ? (
+          {remaining <= 0 || selectedAdapter ? null : method === 'cash' ? (
             <div class="quick">
               {quickCash(activeDue).map((v) => (
                 <button key={v} onClick={() => take(v)}>
@@ -462,18 +633,53 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           )}
         </div>
         <div class="checkout-right">
-          <div class="entry" aria-live="polite">
-            {money(entered)}
-          </div>
-          <Keypad cents={cents} suggestion={`${tipTotal}:${payments.length}:${method}`} onChange={setCents} onEnter={(typed) => take(centsToAmount(typed, dp))} />
-          {overpayNonCash && <p class="warn small">Only {money(remaining)} can go on {boot.value?.payment_methods[method]}.</p>}
-          <button class="primary big" disabled={entered <= 0 || remaining <= 0} onClick={() => take(entered)}>
-            {method === 'cash' && entered > activeDue
-              ? `Take ${money(entered)}, change ${money(entered - activeDue)}`
-              : entered < activeDue
-                ? `Take ${money(entered)} (split)`
-                : `Take ${money(Math.min(entered, activeDue))}`}
-          </button>
+          {selectedAdapter ? (
+            <div class="adapter-panel">
+              <strong>{selectedAdapter.label}</strong>
+              {adapterRun ? (
+                <>
+                  <p class="muted small">{t('Status: {state}', { state: adapterRun.state })}</p>
+                  {adapterRun.qrData && <div class="adapter-qr" dangerouslySetInnerHTML={{ __html: qrToSvg(adapterRun.qrData, 160) }} />}
+                  {adapterRun.error && <p class="error" role="alert">{adapterRun.error}</p>}
+                  <div class="row-actions">
+                    {adapterRun.busy ? (
+                      <button type="button" class="danger" onClick={() => void cancelAdapterRun()}>
+                        {t('Cancel payment')}
+                      </button>
+                    ) : (
+                      <button type="button" class="primary" disabled={remaining <= 0} onClick={() => void authorizeWithAdapter(selectedAdapter)}>
+                        {t('Retry authorization')}
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  class="primary big"
+                  disabled={remaining <= 0}
+                  onClick={() => void authorizeWithAdapter(selectedAdapter)}
+                >
+                  {t('Authorize {amount}', { amount: money(entered > 0 ? Math.min(entered, remaining) : remaining) })}
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div class="entry" aria-live="polite">
+                {money(entered)}
+              </div>
+              <Keypad cents={cents} suggestion={`${tipTotal}:${payments.length}:${method}`} onChange={setCents} onEnter={(typed) => take(centsToAmount(typed, dp))} />
+              {overpayNonCash && <p class="warn small">Only {money(remaining)} can go on {boot.value?.payment_methods[method]}.</p>}
+              <button class="primary big" disabled={entered <= 0 || remaining <= 0} onClick={() => take(entered)}>
+                {method === 'cash' && entered > activeDue
+                  ? `Take ${money(entered)}, change ${money(entered - activeDue)}`
+                  : entered < activeDue
+                    ? `Take ${money(entered)} (split)`
+                    : `Take ${money(Math.min(entered, activeDue))}`}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </Modal>

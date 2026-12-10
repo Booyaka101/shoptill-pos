@@ -49,6 +49,9 @@ final class Rest {
 		$can_refund = static function () {
 			return current_user_can( Plugin::CAP_REFUND );
 		};
+		$can_fiscal = static function () {
+			return current_user_can( 'manage_woocommerce' ) || current_user_can( 'edit_shop_orders' );
+		};
 
 		$routes = array(
 			'/auth/login'                   => array( WP_REST_Server::CREATABLE, array( Auth::class, 'login' ), '__return_true' ),
@@ -98,11 +101,20 @@ final class Rest {
 			'/orders/(?P<id>\d+)'           => array( WP_REST_Server::READABLE, array( __CLASS__, 'order' ), $can_use ),
 			'/orders/(?P<id>\d+)/refund'    => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'refund_order' ), $can_refund ),
 			'/orders/(?P<id>\d+)/exchange'  => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'exchange_order' ), $can_use ),
+			'/orders/(?P<id>\d+)/reprint'   => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'reprint_order' ), $can_use ),
 			'/orders/(?P<id>\d+)/email'     => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'email_receipt' ), $can_use ),
 			'/orders/(?P<id>\d+)/pay'       => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'pay_order' ), $can_use ),
 			// A cashier only finds till sales, and of those only one handed over later can change status.
 			'/orders/(?P<id>\d+)/status'    => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'order_status' ), $can_use ),
 			'/orders/(?P<id>\d+)/note'      => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'order_note' ), $can_use ),
+			'/fiscal/ledger'                => array( WP_REST_Server::READABLE, array( Fiscal::class, 'ledger' ), $can_fiscal ),
+			'/fiscal/verify'                => array( WP_REST_Server::READABLE, array( Fiscal::class, 'verify' ), $can_fiscal ),
+			'/payments/adapters'            => array( WP_REST_Server::READABLE, array( Payments::class, 'list_adapters' ), $can_use ),
+			'/payments/intents'             => array( WP_REST_Server::CREATABLE, array( Payments::class, 'create_intent' ), $can_use ),
+			'/payments/intents/(?P<id>[a-zA-Z0-9_-]+)'        => array( WP_REST_Server::READABLE, array( Payments::class, 'get_intent' ), $can_use ),
+			'/payments/intents/(?P<id>[a-zA-Z0-9_-]+)/cancel' => array( WP_REST_Server::CREATABLE, array( Payments::class, 'cancel_intent' ), $can_use ),
+			'/payments/token'               => array( WP_REST_Server::CREATABLE, array( Payments::class, 'connection_token' ), $can_use ),
+			'/payments/webhook/(?P<adapter_id>[a-zA-Z0-9_-]+)' => array( WP_REST_Server::CREATABLE, array( Payments::class, 'webhook' ), '__return_true' ),
 			'/reports/summary'              => array( WP_REST_Server::READABLE, array( Reports::class, 'summary' ), $can_use ),
 			'/reports/close'                => array( WP_REST_Server::CREATABLE, array( Reports::class, 'close' ), $can_use ),
 			'/reports/cash'                 => array( WP_REST_Server::CREATABLE, array( Reports::class, 'move_cash' ), $can_use ),
@@ -164,6 +176,7 @@ final class Rest {
 			),
 			'tips'              => Settings::flag( 'tips' ),
 			'cash_rounding'     => Settings::cash_rounding(),
+			'destination_tax'   => Settings::flag( 'destination_tax' ),
 			'default_low_stock' => (float) get_option( 'woocommerce_notify_low_stock_amount', 2 ),
 			'active_shift'      => Shifts::current_for_request(),
 			'tax'               => Catalog::tax_config(),
@@ -175,8 +188,8 @@ final class Rest {
 			'base_country'      => WC()->countries->get_base_country(),
 			'categories'        => Catalog::categories(),
 			'currency'          => array(
-				'code'               => get_woocommerce_currency(),
-				'symbol'             => $decode( get_woocommerce_currency_symbol() ),
+				'code'               => Orders::base_currency(),
+				'symbol'             => $decode( get_woocommerce_currency_symbol( Orders::base_currency() ) ),
 				'position'           => get_option( 'woocommerce_currency_pos', 'left' ),
 				'decimals'           => wc_get_price_decimals(),
 				'decimal_separator'  => $decode( wc_get_price_decimal_separator() ),
@@ -754,6 +767,11 @@ final class Rest {
 		return Orders::exchange_order( (int) $request['id'], (array) $request->get_json_params() );
 	}
 
+	public static function reprint_order( WP_REST_Request $request ) {
+		$order = self::find_order( $request['id'] );
+		return is_wp_error( $order ) ? $order : Fiscal::reprint( $order );
+	}
+
 	public static function pay_order( WP_REST_Request $request ) {
 		return self::change_order( $request, array( Orders::class, 'take_payment' ) );
 	}
@@ -999,7 +1017,7 @@ final class Rest {
 		}
 		$cashier  = (int) $order->get_meta( Orders::META_CASHIER );
 
-		return array_merge(
+		$payload = array_merge(
 			self::order_summary( $order ),
 			array(
 				'items'              => $items,
@@ -1037,7 +1055,9 @@ final class Rest {
 				'register'           => is_array( $register ) ? $register : null,
 				'cashier'            => $cashier,
 				'cashier_name'       => $cashier && get_userdata( $cashier ) ? get_userdata( $cashier )->display_name : '',
+				'fiscal'             => Fiscal::order_fiscal( $order ),
 			)
 		);
+		return apply_filters( 'shoptill_receipt_payload', $payload, $order );
 	}
 }

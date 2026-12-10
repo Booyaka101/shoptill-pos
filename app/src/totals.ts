@@ -2,6 +2,7 @@
 // till can show the exact total offline. The server recalculates and its answer is authoritative.
 
 import type { OrderItem } from './api';
+import type { TaxBreakdownRow } from './fiscal/types';
 
 export interface TaxRate {
   id: number;
@@ -306,4 +307,53 @@ export function distributeDiscount(amounts: number[], discount: number, decimals
     }
   }
   return shares.map((s) => s / factor);
+}
+
+/** Builds per-rate VAT/GST breakdown rows from receipt/order lines and tax totals. */
+export function buildTaxBreakdown(
+  lines: { total: number; total_tax?: number; tax_rate_id?: number; tax_label?: string; tax_rate?: number }[],
+  taxes: { rate_id?: number; id?: number; label: string; amount: number; rate?: number; net?: number; gross?: number }[],
+  pricesIncludeTax: boolean,
+  dp = 2,
+): TaxBreakdownRow[] {
+  if (!taxes.length) return [];
+  if (taxes.every((t) => t.net !== undefined && t.gross !== undefined)) {
+    return taxes.map((t) => ({
+      rate_id: t.rate_id ?? t.id ?? 0,
+      label: t.label,
+      rate: t.rate ?? 0,
+      net: phpRound(t.net!, dp),
+      tax: phpRound(t.amount, dp),
+      gross: phpRound(t.gross!, dp),
+    }));
+  }
+  const lineSum = sum(lines.map((l) => l.total));
+  if (taxes.length === 1) {
+    const t = taxes[0];
+    const tax = phpRound(t.amount, dp);
+    const gross = pricesIncludeTax ? phpRound(lineSum, dp) : phpRound(lineSum + tax, dp);
+    const net = pricesIncludeTax ? phpRound(gross - tax, dp) : phpRound(lineSum, dp);
+    const rate = t.rate ?? (net > 0 ? phpRound((tax / net) * 100, 2) : 0);
+    return [{ rate_id: t.rate_id ?? t.id ?? 0, label: t.label, rate, net, tax, gross }];
+  }
+  const totalTax = sum(taxes.map((t) => t.amount));
+  const totalNet = pricesIncludeTax ? lineSum - totalTax : lineSum;
+  return taxes.map((t) => {
+    const tax = phpRound(t.amount, dp);
+    const net =
+      t.rate && t.rate > 0
+        ? phpRound(tax / (t.rate / 100), dp)
+        : totalTax > 0
+          ? phpRound(totalNet * (t.amount / totalTax), dp)
+          : 0;
+    const rate = t.rate ?? (net > 0 ? phpRound((tax / net) * 100, 2) : 0);
+    return {
+      rate_id: t.rate_id ?? t.id ?? 0,
+      label: t.label,
+      rate,
+      net,
+      tax,
+      gross: phpRound(net + tax, dp),
+    };
+  });
 }

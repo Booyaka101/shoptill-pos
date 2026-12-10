@@ -666,6 +666,10 @@ body.dragging-cart {
   width: 100%;
 }
 
+.grid-sizer.is-virtual {
+  height: var(--grid-h, auto);
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -673,6 +677,13 @@ body.dragging-cart {
   gap: 0.7rem;
   align-content: start;
   padding: 0.15rem 0.2rem 0.75rem;
+}
+
+.grid.is-virtual {
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  transform: translateY(var(--grid-y, 0px));
 }
 
 /* Compact tiles: more of the catalogue on screen at once, for shops with big lists
@@ -1206,8 +1217,41 @@ p.saving {
   margin-bottom: 0.5rem;
 }
 
+.tips > p,
+.cash-rounding-note {
+  margin: 0;
+}
+
+.tips form.inline {
+  margin-top: 0.4rem;
+}
+
 .tips .quick {
   margin-top: 0.3rem;
+}
+
+.adapter-panel {
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  padding: 0.75rem;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.adapter-qr {
+  display: flex;
+  justify-content: center;
+  padding: 0.5rem;
+  background: #fff;
+  border-radius: 8px;
+}
+
+.adapter-qr svg {
+  max-width: 160px;
+  height: auto;
+  display: block;
 }
 
 /* Checkout */
@@ -1443,6 +1487,45 @@ p.saving {
 .receipt .note {
   text-align: start !important;
   margin-top: 0.4rem;
+}
+
+.receipt-tax-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.35rem 0;
+  font-size: 0.92em;
+}
+
+.receipt-tax-table th,
+.receipt-tax-table td {
+  padding: 0.1rem 0.2rem;
+  text-align: end;
+}
+
+.receipt-tax-table th:first-child,
+.receipt-tax-table td:first-child {
+  text-align: start;
+}
+
+.receipt-fiscal {
+  margin-top: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.88em;
+  word-break: break-all;
+}
+
+.receipt-qr svg {
+  width: 96px;
+  height: 96px;
+  display: block;
+}
+
+.cursor-hidden,
+.cursor-hidden * {
+  cursor: none !important;
 }
 
 #print-root {

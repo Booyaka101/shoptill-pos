@@ -42,6 +42,8 @@ final class Orders {
 	const META_EXCHANGED_FROM  = '_shoptill_exchanged_from';
 	const META_EXCHANGED_TO    = '_shoptill_exchanged_to';
 	const META_CASH_ROUNDING   = '_shoptill_cash_rounding';
+	const META_TERMINAL_TIP    = '_shoptill_terminal_tip';
+	const META_SURCHARGE       = '_shoptill_surcharge';
 
 	// What a web order goes through while it is packed and handed over.
 	const FULFIL_STATUSES = array( 'processing', 'on-hold', 'completed' );
@@ -59,9 +61,10 @@ final class Orders {
 		$dummy_problems = array();
 		$dummy_rev      = false;
 		$cashier_id     = self::cashier_id( $payload, $dummy_problems );
-		$order          = new WC_Order();
+		$order = new WC_Order();
 		$order->set_created_via( Plugin::SOURCE );
 		$order->set_prices_include_tax( wc_prices_include_tax() );
+		$order->set_currency( self::base_currency() );
 		$customer = self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
 		$exempt   = self::resolve_tax_exempt( $payload, $customer, $cashier_id, false, $dummy_problems, $dummy_rev );
 		if ( is_wp_error( $exempt ) ) {
@@ -77,7 +80,8 @@ final class Orders {
 			return $items;
 		}
 
-		$location = self::base_location();
+		$register = ! empty( $payload['register_id'] ) ? Settings::register( Plugin::text( $payload['register_id'] ) ) : null;
+		$location = self::tax_location( $payload, $order, $register );
 		foreach ( $items as $index => $item ) {
 			// WC_Discounts keys lines by item ID, so unsaved items need distinct placeholder IDs.
 			$item->set_id( $index + 1 );
@@ -625,7 +629,7 @@ final class Orders {
 		$order = new WC_Order();
 		$order->set_created_via( Plugin::SOURCE );
 		$order->set_prices_include_tax( wc_prices_include_tax() );
-		$order->set_currency( get_woocommerce_currency() );
+		$order->set_currency( self::base_currency() );
 		$customer = self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
 		$exempt   = self::resolve_tax_exempt( $payload, $customer, $cashier_id, $offline, $problems, $needs_review );
 		if ( is_wp_error( $exempt ) ) {
@@ -654,6 +658,13 @@ final class Orders {
 		if ( $offline ) {
 			$order->update_meta_data( self::META_OFFLINE, 'yes' );
 		}
+		if ( $fulfil ) {
+			$order->update_meta_data( self::META_FULFIL, $fulfil[0] );
+			foreach ( $fulfil[1] as $key => $value ) {
+				$order->{"set_shipping_$key"}( $value );
+			}
+		}
+		$location = self::tax_location( $payload, $order, $register );
 
 		$order->update_meta_data( self::META_ATTEMPT, $client_id );
 		foreach ( $items as $item ) {
@@ -663,24 +674,18 @@ final class Orders {
 		if ( ! empty( $payload['tip'] ) && is_numeric( $payload['tip'] ) && $payload['tip'] > 0 ) {
 			$tip_amount = round( (float) $payload['tip'], wc_get_price_decimals() );
 			if ( $tip_amount > 0 ) {
-				$tip = new \WC_Order_Item_Fee();
-				$tip->set_name( __( 'Tip', 'shoptill' ) );
-				$tip->set_amount( $tip_amount );
-				$tip->set_total( $tip_amount );
-				$tip->set_tax_status( 'none' );
-				$tip->update_meta_data( self::META_TIP, 'yes' );
-				$order->add_item( $tip );
+				self::add_fee_item( $order, __( 'Tip', 'shoptill' ), $tip_amount, 'none', '', self::META_TIP );
 			}
 		}
 
 		if ( $charge ) {
 			$shipping           = new \WC_Order_Item_Shipping();
-			$shipping_tax_class = self::shipping_tax_class( $order );
+			$shipping_tax_class = self::shipping_tax_class( $order, $location );
 			$shipping->set_method_id( 'shoptill_delivery' );
 			$shipping->set_method_title( __( 'Delivery', 'shoptill' ) );
 			$shipping->update_meta_data( '_shoptill_shipping_tax_class', $shipping_tax_class );
 			// In the shop's price terms, like a line's price; the tax is worked out below.
-			$shipping->set_total( self::exclude_tax( $charge, $shipping_tax_class, true ) );
+			$shipping->set_total( self::exclude_tax( $charge, $shipping_tax_class, true, $location ) );
 			if ( $is_exempt ) {
 				$shipping->set_taxes(
 					array(
@@ -714,12 +719,15 @@ final class Orders {
 
 			self::apply_line_discounts( $order, $items, (array) $payload['lines'] );
 			$order->calculate_totals( true );
-			if ( ! $is_exempt ) {
+			if ( ! $is_exempt && apply_filters( 'shoptill_keep_shelf_prices', $location === self::base_location(), $order, $location ) ) {
 				self::keep_shelf_prices( $order );
 			}
-			self::keep_delivery_price( $order, $charge, $is_exempt );
+			self::keep_delivery_price( $order, $charge, $is_exempt, $location );
 
-			$decimals  = wc_get_price_decimals();
+			$decimals = wc_get_price_decimals();
+			if ( self::add_payment_fees( $order, $payments, $decimals ) ) {
+				$order->calculate_totals( false );
+			}
 			$due       = (float) $order->get_total();
 			$tolerance = self::tolerance( $order );
 			if ( '5c' === Settings::cash_rounding() && $payments ) {
@@ -737,13 +745,7 @@ final class Orders {
 					$rounded_cash  = round( round( $remaining * 20, 0, PHP_ROUND_HALF_UP ) / 20, $decimals );
 					$rounding_diff = round( $rounded_cash - $remaining, $decimals );
 					if ( 0.0 !== $rounding_diff && ( $offline || abs( $cash_paid - $rounded_cash ) <= $tolerance ) ) {
-						$rounding_fee = new \WC_Order_Item_Fee();
-						$rounding_fee->set_name( __( 'Cash rounding', 'shoptill' ) );
-						$rounding_fee->set_amount( $rounding_diff );
-						$rounding_fee->set_total( $rounding_diff );
-						$rounding_fee->set_tax_status( 'none' );
-						$rounding_fee->update_meta_data( self::META_CASH_ROUNDING, 'yes' );
-						$order->add_item( $rounding_fee );
+						self::add_fee_item( $order, __( 'Cash rounding', 'shoptill' ), $rounding_diff, 'none', '', self::META_CASH_ROUNDING );
 						$order->update_meta_data( self::META_CASH_ROUNDING, $rounding_diff );
 						$order->calculate_totals( false );
 						$due = (float) $order->get_total();
@@ -802,12 +804,6 @@ final class Orders {
 			if ( '' !== $staff_note ) {
 				self::staff_note( $order, $staff_note );
 			}
-			if ( $fulfil ) {
-				$order->update_meta_data( self::META_FULFIL, $fulfil[0] );
-				foreach ( $fulfil[1] as $key => $value ) {
-					$order->{"set_shipping_$key"}( $value );
-				}
-			}
 
 			self::set_payments( $order, $payments );
 			if ( $needs_review ) {
@@ -828,6 +824,7 @@ final class Orders {
 			self::record_idempotency( $client_id, $order->get_id(), 'done' );
 			// The cost plugin's own stamping never sees a till order, which is created straight at its final status.
 			Costs::stamp_items( $order );
+			Fiscal::seal_order( $order, array( 'offline' => $offline ) );
 
 			return wc_get_order( $order->get_id() );
 		} finally {
@@ -887,12 +884,13 @@ final class Orders {
 	 * necessarily the rate the till charged. A delivery charge is taxed like everything else at the
 	 * till: at the base rate for the standard class, from the price the shop's terms gave.
 	 */
-	private static function keep_delivery_price( WC_Order $order, $charge, $is_exempt = false ) {
+	private static function keep_delivery_price( WC_Order $order, $charge, $is_exempt = false, array $location = array() ) {
 		if ( ! $charge ) {
 			return;
 		}
-		$shipping_tax_class = self::shipping_tax_class( $order );
-		$rates              = WC_Tax::find_shipping_rates( self::base_location() + array( 'tax_class' => $shipping_tax_class ) );
+		$location           = $location ? $location : self::tax_location( array(), $order );
+		$shipping_tax_class = self::shipping_tax_class( $order, $location );
+		$rates              = WC_Tax::find_shipping_rates( $location + array( 'tax_class' => $shipping_tax_class ) );
 		$decimals           = wc_get_price_decimals();
 		$per_line           = 'yes' !== get_option( 'woocommerce_tax_round_at_subtotal' );
 
@@ -1204,20 +1202,25 @@ final class Orders {
 	/**
 	 * Strip tax from an amount entered in the shop's price terms. Unrounded, like wc_get_price_excluding_tax().
 	 */
-	private static function exclude_tax( $amount, $tax_class, $shipping = false ) {
+	private static function exclude_tax( $amount, $tax_class, $shipping = false, array $location = array() ) {
 		if ( ! wc_tax_enabled() || ! wc_prices_include_tax() ) {
 			return $amount;
 		}
-		$rates = $shipping
-			? WC_Tax::find_shipping_rates( self::base_location() + array( 'tax_class' => $tax_class ) )
-			: WC_Tax::get_base_tax_rates( $tax_class );
+		$location = $location ? $location : self::base_location();
+		if ( $shipping ) {
+			$rates = WC_Tax::find_shipping_rates( $location + array( 'tax_class' => $tax_class ) );
+		} else {
+			$rates = $location === self::base_location()
+				? WC_Tax::get_base_tax_rates( $tax_class )
+				: WC_Tax::find_rates( $location + array( 'tax_class' => $tax_class ) );
+		}
 		return $amount - array_sum( WC_Tax::calc_tax( $amount, $rates, true ) );
 	}
 
 	/**
-	 * Resolves WooCommerce's shipping tax class for an order at the shop's base location.
+	 * Resolves WooCommerce's shipping tax class for an order at the active tax location.
 	 */
-	private static function shipping_tax_class( WC_Order $order ) {
+	private static function shipping_tax_class( WC_Order $order, array $location = array() ) {
 		$configured = (string) get_option( 'woocommerce_shipping_tax_class', 'inherit' );
 		if ( 'inherit' !== $configured ) {
 			return $configured;
@@ -1232,7 +1235,7 @@ final class Orders {
 		if ( ! $found ) {
 			return '';
 		}
-		$location = self::base_location();
+		$location = $location ? $location : self::tax_location( array(), $order );
 		if ( in_array( '', $found, true ) && WC_Tax::find_shipping_rates( $location + array( 'tax_class' => '' ) ) ) {
 			return '';
 		}
@@ -1422,6 +1425,17 @@ final class Orders {
 			if ( ! empty( $payment['reference'] ) ) {
 				$row['reference'] = sanitize_text_field( $payment['reference'] );
 			}
+			foreach ( array( 'terminal_tip', 'surcharge' ) as $extra_key ) {
+				if ( array_key_exists( $extra_key, $payment ) && '' !== $payment[ $extra_key ] && null !== $payment[ $extra_key ] ) {
+					if ( ! is_numeric( $payment[ $extra_key ] ) || ! is_finite( (float) $payment[ $extra_key ] ) || (float) $payment[ $extra_key ] < 0 ) {
+						return new WP_Error( 'shoptill_payment', __( 'Terminal tip and surcharge must be zero or positive numbers.', 'shoptill' ), array( 'status' => 422 ) );
+					}
+					$extra_val = (float) wc_format_decimal( self::number( $payment[ $extra_key ] ), wc_get_price_decimals() );
+					if ( $extra_val > 0 ) {
+						$row[ $extra_key ] = $extra_val;
+					}
+				}
+			}
 			$clean[] = $row;
 		}
 		// An empty list is fine here: the underpayment check refuses it unless nothing is due.
@@ -1480,6 +1494,99 @@ final class Orders {
 	}
 
 	/**
+	 * Resolves store base currency with optional lock filter against multi-currency switchers.
+	 */
+	public static function base_currency() {
+		return sanitize_text_field( (string) apply_filters( 'shoptill_base_currency', get_woocommerce_currency() ) );
+	}
+
+	/**
+	 * Resolves tax location for POS orders: store base, optional destination delivery tax, and shoptill_tax_location filter.
+	 *
+	 * @param array<string, mixed>      $payload  Optional request payload.
+	 * @param \WC_Abstract_Order|null   $order    Optional order instance.
+	 * @param array<string, mixed>|null $register Optional register array.
+	 * @return array{country: string, state: string, postcode: string, city: string}
+	 */
+	public static function tax_location( array $payload = array(), $order = null, $register = null ) {
+		$base     = self::base_location();
+		$location = $base;
+		if ( null === $register && $order instanceof \WC_Abstract_Order ) {
+			$meta_reg = $order->get_meta( self::META_REGISTER );
+			if ( is_array( $meta_reg ) ) {
+				$register = $meta_reg;
+			}
+		}
+		if ( Settings::flag( 'destination_tax' ) ) {
+			$fulfil = isset( $payload['fulfil'] ) ? sanitize_key( Plugin::text( $payload['fulfil'] ) ) : ( $order instanceof \WC_Abstract_Order ? (string) $order->get_meta( self::META_FULFIL ) : '' );
+			if ( 'deliver' === $fulfil ) {
+				if ( ! empty( $payload['delivery_address'] ) && is_array( $payload['delivery_address'] ) && ! empty( $payload['delivery_address']['country'] ) ) {
+					$addr     = $payload['delivery_address'];
+					$location = array(
+						'country'  => sanitize_text_field( Plugin::text( $addr['country'] ?? '' ) ),
+						'state'    => sanitize_text_field( Plugin::text( $addr['state'] ?? '' ) ),
+						'postcode' => sanitize_text_field( Plugin::text( $addr['postcode'] ?? '' ) ),
+						'city'     => sanitize_text_field( Plugin::text( $addr['city'] ?? '' ) ),
+					);
+				} elseif ( $order instanceof WC_Order && '' !== (string) $order->get_shipping_country() ) {
+					$location = array(
+						'country'  => (string) $order->get_shipping_country(),
+						'state'    => (string) $order->get_shipping_state(),
+						'postcode' => (string) $order->get_shipping_postcode(),
+						'city'     => (string) $order->get_shipping_city(),
+					);
+				}
+			}
+		}
+		$filtered = apply_filters( 'shoptill_tax_location', $location, $register, $order, $payload );
+		if ( ! is_array( $filtered ) || empty( $filtered['country'] ) ) {
+			return $location;
+		}
+		return array(
+			'country'  => sanitize_text_field( (string) ( $filtered['country'] ?? $base['country'] ) ),
+			'state'    => sanitize_text_field( (string) ( $filtered['state'] ?? '' ) ),
+			'postcode' => sanitize_text_field( (string) ( $filtered['postcode'] ?? '' ) ),
+			'city'     => sanitize_text_field( (string) ( $filtered['city'] ?? '' ) ),
+		);
+	}
+
+	private static function add_fee_item( WC_Order $order, $name, $amount, $tax_status, $tax_class, $meta_key ) {
+		$fee = new \WC_Order_Item_Fee();
+		$fee->set_name( $name );
+		$fee->set_amount( $amount );
+		$fee->set_total( $amount );
+		$fee->set_tax_status( $tax_status );
+		if ( 'taxable' === $tax_status && '' !== $tax_class ) {
+			$fee->set_tax_class( $tax_class );
+		}
+		$fee->update_meta_data( $meta_key, 'yes' );
+		$order->add_item( $fee );
+	}
+
+	private static function add_payment_fees( WC_Order $order, array $payments, $decimals ) {
+		$terminal_tip = 0.0;
+		$surcharge    = 0.0;
+		foreach ( $payments as $p ) {
+			$terminal_tip += (float) ( $p['terminal_tip'] ?? 0 );
+			$surcharge    += (float) ( $p['surcharge'] ?? 0 );
+		}
+		$terminal_tip = round( $terminal_tip, $decimals );
+		$surcharge    = round( $surcharge, $decimals );
+		$added        = false;
+		if ( $terminal_tip > 0 ) {
+			self::add_fee_item( $order, __( 'Terminal tip', 'shoptill' ), $terminal_tip, 'none', '', self::META_TERMINAL_TIP );
+			$added = true;
+		}
+		if ( $surcharge > 0 ) {
+			$tax_class  = sanitize_text_field( (string) apply_filters( 'shoptill_surcharge_tax_class', 'none', $order, $payments ) );
+			$tax_status = 'none' === $tax_class ? 'none' : 'taxable';
+			self::add_fee_item( $order, __( 'Payment surcharge', 'shoptill' ), $surcharge, $tax_status, 'none' === $tax_class ? '' : $tax_class, self::META_SURCHARGE );
+			$added = true;
+		}
+		return $added;
+	}
+
+	/**
 	 * Allocates the next monotonic sequence number for a sequence key.
 	 *
 	 * @param string $seq_key Sequence identifier.
@@ -1487,25 +1594,11 @@ final class Orders {
 	 * @return string
 	 */
 	private static function next_sequence( $seq_key, $prefix = '' ) {
-		global $wpdb;
-		$table   = Schema::table( 'sequences' );
 		$seq_key = substr( sanitize_key( $seq_key ), 0, 128 );
 		return Locks::with_keys(
 			array( 'seq_' . $seq_key ),
-			static function () use ( $wpdb, $table, $seq_key, $prefix ) {
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads current monotonic sequence number under lock.
-				$current = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT next_val FROM %i WHERE seq_key = %s', $table, $seq_key ) );
-				$num     = $current > 0 ? $current : 1;
-				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advances monotonic sequence number under lock.
-				$wpdb->query(
-					$wpdb->prepare(
-						'INSERT INTO %i (seq_key, next_val, updated_at) VALUES (%s, %d, %d) ON DUPLICATE KEY UPDATE next_val = VALUES(next_val), updated_at = VALUES(updated_at)',
-						$table,
-						$seq_key,
-						$num + 1,
-						time()
-					)
-				);
+			static function () use ( $seq_key, $prefix ) {
+				$num       = Schema::allocate_sequence_val( $seq_key );
 				$formatted = $prefix . str_pad( (string) $num, 6, '0', STR_PAD_LEFT );
 				return (string) apply_filters( 'shoptill_format_credit_note_number', $formatted, $num, $seq_key );
 			}
@@ -1768,6 +1861,7 @@ final class Orders {
 		if ( is_wp_error( $refund ) ) {
 			return $refund;
 		}
+		Fiscal::seal_refund( $refund, $order, $cn_number );
 
 		if ( $off_owed > 0 ) {
 			/* translators: %s: amount */
@@ -1914,7 +2008,7 @@ final class Orders {
 				$new_order = new WC_Order();
 				$new_order->set_created_via( Plugin::SOURCE );
 				$new_order->set_prices_include_tax( wc_prices_include_tax() );
-				$new_order->set_currency( get_woocommerce_currency() );
+				$new_order->set_currency( self::base_currency() );
 				$cust_id  = isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : $order->get_customer_id();
 				$customer = self::set_customer( $new_order, $cust_id );
 				$exempt   = self::resolve_tax_exempt( $payload, $customer, $cashier_id, false, $problems, $needs_review );
@@ -2020,6 +2114,8 @@ final class Orders {
 				);
 				$new_order->save();
 				Costs::stamp_items( $new_order );
+				Fiscal::seal_refund( $refund, $order, $cn_number );
+				Fiscal::seal_order( $new_order, array( 'offline' => false ) );
 
 				$order->update_meta_data( self::META_EXCHANGED_TO, $new_order->get_id() );
 				/* translators: %s: replacement order number */

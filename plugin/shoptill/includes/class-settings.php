@@ -231,6 +231,13 @@ final class Settings {
 			'default' => 'yes',
 		),
 		array(
+			'title'   => __( 'Use delivery address for tax', 'shoptill' ),
+			'desc'    => __( 'Calculate tax using the customer delivery address instead of the store address on delivery orders.', 'shoptill' ),
+			'id'      => 'shoptill_destination_tax',
+			'type'    => 'checkbox',
+			'default' => 'no',
+		),
+		array(
 			'title'   => __( 'Cash rounding', 'shoptill' ),
 			'desc'    => __( 'Round cash payments to the nearest 5 cents (0.05) for currencies without 1-cent coins.', 'shoptill' ),
 			'id'      => 'shoptill_cash_rounding',

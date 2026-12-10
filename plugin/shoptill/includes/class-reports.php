@@ -160,7 +160,7 @@ final class Reports {
 			++$by_cashier[ $cashier ]['orders'];
 			$by_cashier[ $cashier ]['sales'] += (float) $order->get_total();
 
-			self::accumulate_order_tax( $by_tax, $order, 1.0 );
+			Fiscal::accumulate_tax_rows( $by_tax, $order, 1.0 );
 		}
 
 		// Web orders too, when their customer paid at the till.
@@ -192,7 +192,7 @@ final class Reports {
 			if ( $is_pos ) {
 				$totals['refunds'] += $amount;
 				$totals['tax']     += (float) $refund->get_total_tax();
-				self::accumulate_order_tax( $by_tax, $refund, 1.0 );
+				Fiscal::accumulate_tax_rows( $by_tax, $refund, 1.0 );
 			} else {
 				$totals['web_refunds'] += $amount;
 			}
@@ -374,42 +374,6 @@ final class Reports {
 		$method = $refund->get_meta( Orders::META_REFUND_BY );
 		$method = $method ? $method : 'unrecorded';
 		self::add( $by_method, $method, $methods[ $method ] ?? __( 'Not recorded', 'shoptill' ), 0, $paid_back );
-	}
-
-	private static function accumulate_order_tax( array &$by_tax, \WC_Abstract_Order $order, $sign = 1.0 ) {
-		$rate_meta = array();
-		foreach ( $order->get_items( 'tax' ) as $tax_item ) {
-			/** @var \WC_Order_Item_Tax $tax_item */
-			$rate_id               = (int) $tax_item->get_rate_id();
-			$rate_meta[ $rate_id ] = array(
-				'label' => (string) $tax_item->get_label(),
-				'rate'  => (float) $tax_item->get_rate_percent(),
-			);
-			if ( ! isset( $by_tax[ $rate_id ] ) ) {
-				$by_tax[ $rate_id ] = array(
-					'rate_id' => $rate_id,
-					'label'   => $rate_meta[ $rate_id ]['label'],
-					'rate'    => $rate_meta[ $rate_id ]['rate'],
-					'net'     => 0.0,
-					'tax'     => 0.0,
-					'gross'   => 0.0,
-				);
-			}
-			$tax_amt                       = $sign * ( (float) $tax_item->get_tax_total() + (float) $tax_item->get_shipping_tax_total() );
-			$by_tax[ $rate_id ]['tax']    += $tax_amt;
-			$by_tax[ $rate_id ]['gross']  += $tax_amt;
-		}
-		foreach ( array_merge( $order->get_items(), $order->get_items( 'shipping' ) ) as $item ) {
-			$taxes = $item->get_taxes();
-			$net   = $sign * (float) $item->get_total();
-			foreach ( (array) ( $taxes['total'] ?? array() ) as $rate_id => $amount ) {
-				$rid = (int) $rate_id;
-				if ( isset( $by_tax[ $rid ] ) ) {
-					$by_tax[ $rid ]['net']   += $net;
-					$by_tax[ $rid ]['gross'] += $net;
-				}
-			}
-		}
 	}
 
 	/**

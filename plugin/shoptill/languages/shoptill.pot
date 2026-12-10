@@ -120,6 +120,10 @@ msgstr ""
 msgid "Bank transfer"
 msgstr ""
 
+#: includes/class-settings.php
+msgid "Calculate tax using the customer delivery address instead of the store address on delivery orders."
+msgstr ""
+
 #: includes/class-i18n.php
 msgid "Cancel"
 msgstr ""
@@ -360,6 +364,22 @@ msgstr ""
 msgid "Expected cash"
 msgstr ""
 
+#: includes/class-fiscal.php
+msgid "Fiscalized POS order financial fields cannot be modified after sealing."
+msgstr ""
+
+#: includes/class-fiscal.php
+msgid "Fiscalized POS order items cannot be altered after sealing."
+msgstr ""
+
+#: includes/class-fiscal.php
+msgid "Fiscalized POS order line amounts cannot be modified after sealing."
+msgstr ""
+
+#: includes/class-fiscal.php
+msgid "Fiscalized POS order totals cannot be modified after sealing."
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Footer"
 msgstr ""
@@ -394,6 +414,10 @@ msgstr ""
 
 #: includes/class-orders.php
 msgid "Invalid exchange return total."
+msgstr ""
+
+#: includes/class-payments.php
+msgid "Invalid payment webhook signature."
 msgstr ""
 
 #: includes/class-orders.php
@@ -681,6 +705,10 @@ msgid "Payment methods"
 msgstr ""
 
 #: includes/class-orders.php
+msgid "Payment surcharge"
+msgstr ""
+
+#: includes/class-orders.php
 msgid "Payments (%1$s) come to more than the order total (%2$s)."
 msgstr ""
 
@@ -940,6 +968,14 @@ msgstr ""
 msgid "Tendered"
 msgstr ""
 
+#: includes/class-orders.php
+msgid "Terminal tip"
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Terminal tip and surcharge must be zero or positive numbers."
+msgstr ""
+
 #: includes/class-i18n.php
 msgid "Thank you"
 msgstr ""
@@ -1065,6 +1101,10 @@ msgstr ""
 msgid "Unknown order status."
 msgstr ""
 
+#: includes/class-payments.php
+msgid "Unknown payment adapter."
+msgstr ""
+
 #: includes/class-orders.php
 msgid "Unknown payment method or empty amount."
 msgstr ""
@@ -1076,6 +1116,10 @@ msgstr ""
 
 #: includes/class-catalog.php
 msgid "Unknown tax class."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Use delivery address for tax"
 msgstr ""
 
 #: includes/class-settings.php

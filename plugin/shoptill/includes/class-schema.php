@@ -144,6 +144,32 @@ final class Schema {
 	}
 
 	/**
+	 * Allocates the next monotonic integer for a named sequence key. Caller must hold an exclusive lock.
+	 *
+	 * @param string $seq_key Sequence key (max 128 chars).
+	 * @return int
+	 */
+	public static function allocate_sequence_val( $seq_key ) {
+		global $wpdb;
+		$table   = self::table( 'sequences' );
+		$seq_key = substr( sanitize_key( (string) $seq_key ), 0, 128 );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads current monotonic sequence number under lock.
+		$current = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT next_val FROM %i WHERE seq_key = %s', $table, $seq_key ) );
+		$num     = $current > 0 ? $current : 1;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advances monotonic sequence number under lock.
+		$wpdb->query(
+			$wpdb->prepare(
+				'INSERT INTO %i (seq_key, next_val, updated_at) VALUES (%s, %d, %d) ON DUPLICATE KEY UPDATE next_val = VALUES(next_val), updated_at = VALUES(updated_at)',
+				$table,
+				$seq_key,
+				$num + 1,
+				time()
+			)
+		);
+		return $num;
+	}
+
+	/**
 	 * Drops all ShopTill custom tables on plugin uninstall.
 	 */
 	public static function drop_tables() {

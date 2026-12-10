@@ -3,19 +3,37 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, config, type CreditNotePayload, type Order } from '../api';
 import { listenForScans } from '../barcode';
 import type { Receipt } from '../db';
-import { kick, printReceipt as thermal, printer, type ThermalStoreInfo } from '../escpos';
+import { kick, printReceipt as thermal, printer, type ThermalReceipt, type ThermalStoreInfo } from '../escpos';
+import type { FiscalReceiptInfo } from '../fiscal/types';
 import { t } from '../i18n';
 import { decimals, money, round } from '../money';
+import { qrToSvg } from '../qr';
 import { sellCode } from '../selling';
 import { boot, online, queue } from '../state';
 import { shopDateTime } from '../time';
 import { emailReceipt, retryQueued, synced } from '../sync';
+import { buildTaxBreakdown } from '../totals';
 import { Modal, Spinner } from '../ui';
 
-const printing = signal<Receipt | null>(null);
+const printing = signal<ThermalReceipt | null>(null);
 let endPrint = () => {};
 // A second tap while the first waits for the logo or a frame takes over, so one dialog opens.
 let latest = {};
+
+/** Updates fiscal metadata (e.g. Copy #N) on an already-queued receipt preview without re-triggering print(). */
+export function updatePrintingFiscal(clientId: string, fiscal: FiscalReceiptInfo) {
+  const cur = printing.value;
+  if (!cur || cur.client_id !== clientId) return;
+  printing.value = {
+    ...cur,
+    fiscal,
+    fiscalNumber: fiscal.doc_number,
+    fiscalHash: fiscal.entry_hash,
+    fiscalQr: fiscal.qr_data ?? cur.fiscalQr,
+    copyNumber: fiscal.copy_number ?? cur.copyNumber,
+    taxBreakdown: fiscal.tax_breakdown ?? cur.taxBreakdown,
+  };
+}
 
 /** The thermal printer prints the same heading and footer as the paper one. */
 const receiptStore = (): ThermalStoreInfo => {
@@ -33,12 +51,12 @@ const receiptStore = (): ThermalStoreInfo => {
 };
 
 /** Prints through the connected thermal printer when available, falling back to the browser dialog. */
-export async function printOrThermal(r: Receipt) {
+export async function printOrThermal(r: ThermalReceipt) {
   if (printer.connected.value && (await thermal(r, receiptStore()))) return;
   await printReceipt(r);
 }
 
-export async function printReceipt(r: Receipt) {
+export async function printReceipt(r: ThermalReceipt) {
   endPrint();
   const me = {};
   latest = me;
@@ -68,14 +86,14 @@ export async function printReceipt(r: Receipt) {
 }
 
 /** A gift receipt for a server order, leaving out what has been refunded since. */
-export function giftFromOrder(o: Order): Receipt {
+export function giftFromOrder(o: Order): ThermalReceipt {
   const r = receiptFromOrder(o);
   const lines = r.lines.map((l, i) => ({ ...l, qty: l.qty - o.items[i].qty_refunded })).filter((l) => l.qty > 0);
   return { ...r, lines, gift: true };
 }
 
 /** Receipt data from a server order, for reprints from order history. */
-export function receiptFromOrder(o: Order): Receipt {
+export function receiptFromOrder(o: Order): ThermalReceipt {
   const inclusive = o.prices_include_tax;
   return {
     client_id: o.client_id,
@@ -116,11 +134,17 @@ export function receiptFromOrder(o: Order): Receipt {
     refunded: o.refunded,
     owed: o.owed,
     copy: true,
+    fiscal: o.fiscal,
+    fiscalNumber: o.fiscal?.doc_number,
+    fiscalHash: o.fiscal?.entry_hash,
+    fiscalQr: o.fiscal?.qr_data,
+    copyNumber: o.fiscal?.copy_number,
+    taxBreakdown: o.tax_breakdown ?? o.fiscal?.tax_breakdown,
   };
 }
 
 /** Credit-note receipt built from a server refund/exchange credit note payload. */
-export function creditNoteReceipt(order: Order, cn: CreditNotePayload): Receipt {
+export function creditNoteReceipt(order: Order, cn: CreditNotePayload): ThermalReceipt {
   const methods = boot.value?.payment_methods ?? {};
   const lines = [t('Credit note #{number} for Order #{order}', { number: cn.number, order: order.number }), cn.reason].filter(Boolean);
   return {
@@ -146,6 +170,11 @@ export function creditNoteReceipt(order: Order, cn: CreditNotePayload): Receipt 
     register: order.register?.name ?? '',
     cashier: order.cashier_name ?? '',
     refunded: cn.total,
+    fiscal: order.fiscal,
+    fiscalNumber: cn.number,
+    fiscalHash: order.fiscal?.entry_hash,
+    fiscalQr: order.fiscal?.qr_data,
+    taxBreakdown: order.tax_breakdown ?? order.fiscal?.tax_breakdown,
   };
 }
 
@@ -177,14 +206,24 @@ export function CreditNoteModal({ order, creditNote, onClose }: { order: Order; 
   );
 }
 
-export function ReceiptView({ r, creditNote, originalOrder }: { r: Receipt; creditNote?: CreditNotePayload; originalOrder?: string }) {
+export function ReceiptView({ r, creditNote, originalOrder }: { r: ThermalReceipt; creditNote?: CreditNotePayload; originalOrder?: string }) {
   const store = boot.value?.store;
   const number = r.number ?? synced.value[r.client_id]?.number ?? null;
+  const copyNum = r.copyNumber ?? r.fiscal?.copy_number;
+  const docNum = r.fiscalNumber ?? r.fiscal?.doc_number;
+  const entryHash = r.fiscalHash ?? r.fiscal?.entry_hash;
+  const qrData = r.fiscalQr ?? r.fiscal?.qr_data ?? (docNum && entryHash ? `${docNum}|${entryHash.slice(0, 16)}` : '');
   return (
     <div class={`receipt w${store?.width ?? '80'}`}>
       {store?.logo && <img class="logo" src={store.logo} alt="" />}
       <h3>{store?.store_name ?? config.shopName}</h3>
-      {creditNote ? <div class="copy">{t('Credit note')}</div> : r.gift ? <div class="copy">{t('Gift receipt')}</div> : r.copy && <div class="copy">{t('Copy')}</div>}
+      {creditNote ? (
+        <div class="copy">{t('Credit note')}</div>
+      ) : r.gift ? (
+        <div class="copy">{t('Gift receipt')}</div>
+      ) : (
+        r.copy && <div class="copy">{copyNum && copyNum > 0 ? t('Copy #{n}', { n: copyNum }) : t('Copy')}</div>
+      )}
       {r.taxExempt && !r.gift && !creditNote && <div class="copy">{t('Tax exempt')}</div>}
       {store?.address.map((a) => <div key={a}>{a}</div>)}
       {store?.phone && <div>{store.phone}</div>}
@@ -221,6 +260,13 @@ export function ReceiptView({ r, creditNote, originalOrder }: { r: Receipt; cred
         </div>
       ))}
       {!r.gift && <Takings r={r} isCreditNote={!!creditNote} />}
+      {!r.gift && (docNum || entryHash || qrData) && (
+        <div class="receipt-fiscal">
+          {docNum && <div>{t('Fiscal doc: {doc}', { doc: docNum })}</div>}
+          {entryHash && <div>{t('Hash: {hash}', { hash: entryHash.slice(0, 16) })}</div>}
+          {qrData && <div class="receipt-qr" dangerouslySetInnerHTML={{ __html: qrToSvg(qrData, 96) }} />}
+        </div>
+      )}
       {store?.footer && (
         <>
           <hr />
@@ -232,7 +278,11 @@ export function ReceiptView({ r, creditNote, originalOrder }: { r: Receipt; cred
 }
 
 /** Everything on a receipt about money, which a gift receipt leaves out. */
-function Takings({ r, isCreditNote = false }: { r: Receipt; isCreditNote?: boolean }) {
+function Takings({ r, isCreditNote = false }: { r: ThermalReceipt; isCreditNote?: boolean }) {
+  const breakdown =
+    r.taxBreakdown ??
+    r.fiscal?.tax_breakdown ??
+    (r.taxes.length && r.lines.length ? buildTaxBreakdown(r.lines, r.taxes, r.prices_include_tax, decimals()) : undefined);
   return (
     <>
       <hr />
@@ -284,6 +334,28 @@ function Takings({ r, isCreditNote = false }: { r: Receipt; isCreditNote?: boole
           <span>{t('Tax exempt')}</span>
           <span>{money(0)}</span>
         </div>
+      )}
+      {!isCreditNote && breakdown && breakdown.length > 0 && (
+        <table class="receipt-tax-table">
+          <thead>
+            <tr>
+              <th>{t('Tax rate')}</th>
+              <th>{t('Net')}</th>
+              <th>{t('Tax')}</th>
+              <th>{t('Gross')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {breakdown.map((row) => (
+              <tr key={row.rate_id || row.label}>
+                <td>{row.label} ({row.rate}%)</td>
+                <td>{money(row.net)}</td>
+                <td>{money(row.tax)}</td>
+                <td>{money(row.gross)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
       <hr />
       {r.payments.map((p, i) => (
@@ -387,7 +459,7 @@ function SaveStatus({ clientId }: { clientId: string }) {
 }
 
 /** Shown after a sale: change due, print, email, next sale. Scanning the next item starts the next sale. */
-export function SaleDone({ receipt, change, onClose }: { receipt: Receipt; change: number; onClose: () => void }) {
+export function SaleDone({ receipt, change, onClose }: { receipt: ThermalReceipt; change: number; onClose: () => void }) {
   const [emailing, setEmailing] = useState(false);
   const orderId = synced.value[receipt.client_id]?.id ?? null;
   useEffect(

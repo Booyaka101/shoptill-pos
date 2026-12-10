@@ -18,6 +18,8 @@ final class Plugin {
 		App::init();
 		Admin::init();
 		Emails::init();
+		Fiscal::init();
+		Payments::init();
 
 		// Granted per request rather than written to the role, so turning the setting off takes it back.
 		add_filter(
@@ -47,11 +49,11 @@ final class Plugin {
 			20
 		);
 
-		// In-person sales are taxed where the shop is, whatever address the customer has on file.
+		// In-person sales use base store tax unless destination delivery tax or shoptill_tax_location overrides it.
 		add_filter(
 			'woocommerce_order_get_tax_location',
 			static function ( $location, $order ) {
-				return self::is_pos_order( $order ) ? Orders::base_location() : $location;
+				return self::is_pos_order( $order ) ? Orders::tax_location( array(), $order ) : $location;
 			},
 			10,
 			2

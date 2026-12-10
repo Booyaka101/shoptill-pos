@@ -4,7 +4,9 @@
  */
 import { computed } from '@preact/signals';
 import type { Receipt } from './db';
+import type { FiscalReceiptInfo, TaxBreakdownRow } from './fiscal/types';
 import { decimals, getCurrency, money } from './money';
+import { escposQr } from './qr';
 import {
   activeTransport,
   rasterizeReceipt,
@@ -219,8 +221,17 @@ const wrapped = (s: string, width = 42, cp: EscPosCodepage = 'cp437'): number[] 
   return out;
 };
 
+export type ThermalReceipt = Receipt & {
+  fiscal?: FiscalReceiptInfo;
+  fiscalNumber?: string;
+  fiscalHash?: string;
+  fiscalQr?: string;
+  copyNumber?: number;
+  taxBreakdown?: TaxBreakdownRow[];
+};
+
 /** The full receipt byte stream. Exposed for the byte-level unit tests. */
-export function escposReceipt(r: Receipt, store: ThermalStoreInfo, opts?: PrintOptions): number[] {
+export function escposReceipt(r: ThermalReceipt, store: ThermalStoreInfo, opts?: PrintOptions): number[] {
   const cp = opts?.codepage ?? 'cp437';
   const width = paperWidth(opts?.width ?? store.width);
   const divider = '-'.repeat(width);
@@ -261,6 +272,13 @@ export function escposReceipt(r: Receipt, store: ThermalStoreInfo, opts?: PrintO
     for (const t of r.taxes) {
       push(columns(r.prices_include_tax ? `Includes ${t.label}` : t.label, money(t.amount), width, cp));
     }
+    const breakdown = r.taxBreakdown ?? r.fiscal?.tax_breakdown;
+    if (breakdown?.length) {
+      push(text(divider, cp), columns('Tax rate', 'Net / Tax / Gross', width, cp));
+      for (const b of breakdown) {
+        push(columns(`${b.label} (${b.rate}%)`, `${money(b.net)} / ${money(b.tax)} / ${money(b.gross)}`, width, cp));
+      }
+    }
     if (r.taxExempt) push(text('Tax exempt', cp));
     if (r.delivery) push(columns(r.delivery.label || 'Delivery', money(r.delivery.amount), width, cp));
     for (const f of r.fees ?? []) push(columns(f.label, money(f.amount), width, cp));
@@ -287,8 +305,17 @@ export function escposReceipt(r: Receipt, store: ThermalStoreInfo, opts?: PrintO
   }
   if (r.customer) push(columns('Customer', r.customer, width, cp));
   if (r.note) push(text('', cp), ...wrapped(`Note: ${r.note}`, width, cp));
-  if (r.copy) push(align(1), text('** COPY **', cp));
+  const copyNum = r.copyNumber ?? r.fiscal?.copy_number;
+  if (r.copy || (copyNum && copyNum > 0)) {
+    push(align(1), text(copyNum && copyNum > 0 ? `** COPY #${copyNum} **` : '** COPY **', cp));
+  }
   if (r.gift) push(align(1), text('** GIFT RECEIPT **', cp));
+  const docNum = r.fiscalNumber ?? r.fiscal?.doc_number;
+  const entryHash = r.fiscalHash ?? r.fiscal?.entry_hash;
+  if (docNum) push(align(0), columns('Fiscal doc', docNum, width, cp));
+  if (entryHash) push(align(0), columns('Hash', entryHash.slice(0, 16), width, cp));
+  const qrData = r.fiscalQr ?? r.fiscal?.qr_data ?? (docNum && entryHash ? `${docNum}|${entryHash.slice(0, 16)}` : '');
+  if (qrData) push(align(1), ...Array.from(escposQr(qrData)));
   if (store.footer) push(align(1), text('', cp), ...wrapped(store.footer, width, cp));
   const feedCount = Math.max(0, Math.min(12, opts?.feedLines ?? 3));
   push(align(1), feed(feedCount), buildCut(opts?.cutter));
@@ -323,7 +350,7 @@ export async function printBytes(bytes: number[] | Uint8Array): Promise<boolean>
 }
 
 /** The one-tap path: receipt to paper using configured render mode, codepage, feed, and cutter. */
-export async function printReceipt(r: Receipt, store: ThermalStoreInfo, opts?: PrintOptions): Promise<boolean> {
+export async function printReceipt(r: ThermalReceipt, store: ThermalStoreInfo, opts?: PrintOptions): Promise<boolean> {
   const effectiveOpts: PrintOptions = {
     codepage: opts?.codepage ?? printCodepage.value,
     cutter: opts?.cutter ?? printCutter.value,

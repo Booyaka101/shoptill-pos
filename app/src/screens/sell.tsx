@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Product } from '../api';
 import { cameraScanSupported, listenForScans, scanWithCamera } from '../barcode';
 import { getLocale, normalizeSearch, t } from '../i18n';
@@ -228,6 +228,7 @@ function VariationPicker({ parent, canEdit, onSell, onEdit, onClose }: { parent:
 function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState('');
+  const [manual, setManual] = useState('');
   useEffect(() => {
     const abort = new AbortController();
     scanWithCamera(video.current!, abort.signal)
@@ -236,8 +237,37 @@ function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClo
     return () => abort.abort();
   }, []);
   return (
-    <Modal title="Scan a barcode" onClose={onClose}>
-      {error ? <p class="error" role="alert">{error}</p> : <video ref={video} class="camera" muted playsInline />}
+    <Modal title={t('Scan a barcode')} onClose={onClose}>
+      <div class="form">
+        {error ? (
+          <div class="banner error" role="alert">
+            <strong>{error}</strong>
+            <span>{t('Enter the barcode or SKU manually below, or use a USB/Bluetooth barcode scanner.')}</span>
+          </div>
+        ) : (
+          <video ref={video} class="camera" muted playsInline />
+        )}
+        <form
+          class="inline"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const code = manual.trim();
+            if (!code) return;
+            onCode(code);
+          }}
+        >
+          <input
+            value={manual}
+            onInput={(e) => setManual(e.currentTarget.value)}
+            placeholder={t('Type barcode or SKU')}
+            aria-label={t('Barcode or SKU')}
+            autofocus={!!error}
+          />
+          <button type="submit" class="primary" disabled={!manual.trim()}>
+            {t('Add')}
+          </button>
+        </form>
+      </div>
     </Modal>
   );
 }
@@ -326,6 +356,7 @@ export function Sell() {
   const [verifiedAge, setVerifiedAge] = useState(0);
   const [camera, setCamera] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const sizerRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canEdit = !!boot.value?.user.can_edit && online.value;
@@ -477,6 +508,19 @@ export function Sell() {
   const offsetTop = virtualize ? startRow * gridLayout.rowHeight : 0;
   const totalHeight = virtualize ? totalRows * gridLayout.rowHeight : 0;
 
+  useLayoutEffect(() => {
+    const sizer = sizerRef.current;
+    const grid = gridRef.current;
+    if (sizer) {
+      if (virtualize) sizer.style.setProperty('--grid-h', `${totalHeight}px`);
+      else sizer.style.removeProperty('--grid-h');
+    }
+    if (grid) {
+      if (virtualize) grid.style.setProperty('--grid-y', `${offsetTop}px`);
+      else grid.style.removeProperty('--grid-y');
+    }
+  }, [virtualize, totalHeight, offsetTop]);
+
   // Quantities already on the sale, so a glance at the grid says what's rung up.
   const inSale = useMemo(() => {
     const map = new Map<number, number>();
@@ -625,12 +669,11 @@ export function Sell() {
           </div>
         )}
         <div class="grid-scroll" ref={scrollRef} onScroll={(e) => virtualize && setScrollTop(e.currentTarget.scrollTop)}>
-          <div class="grid-sizer" style={virtualize ? `height:${totalHeight}px` : undefined}>
+          <div ref={sizerRef} class={virtualize ? 'grid-sizer is-virtual' : 'grid-sizer'}>
             <div
-              class="grid"
+              class={virtualize ? 'grid is-virtual' : 'grid'}
               ref={gridRef}
               onKeyDown={onGridKey}
-              style={virtualize ? `position:absolute;top:0;inset-inline:0;transform:translateY(${offsetTop}px)` : undefined}
             >
               {rendered.map((p, idx) => (
                 <Tile key={p.id} p={p} index={startIdx + idx} onPick={pick} inSale={inSale} canEdit={canEdit} />

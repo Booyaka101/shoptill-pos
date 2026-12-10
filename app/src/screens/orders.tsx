@@ -10,7 +10,7 @@ import { shopDate, shopDateTime, shopDay, shopTime } from '../time';
 import { discardQueued, exportQueueJson, flushQueue, pollStock, pollToPack, retryQueued, shopNow, storagePersisted } from '../sync';
 import { refundTotal } from '../totals';
 import { confirmAction, downloadFile, Modal, requestIds, Spinner, Stepper, StorageWarningBanner } from '../ui';
-import { creditNoteReceipt, CreditNoteModal, EmailReceipt, giftFromOrder, printOrThermal, receiptFromOrder } from './receipt';
+import { CreditNoteModal, EmailReceipt, giftFromOrder, printOrThermal, receiptFromOrder, updatePrintingFiscal } from './receipt';
 
 /** A moment in the shop's clock, said the way a counter reads it: just now, minutes ago, the time today. */
 const when = (ts: number | null) => {
@@ -663,9 +663,30 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState<'refund' | 'exchange' | 'email' | 'pay' | 'note' | null>(null);
   const [creditView, setCreditView] = useState<{ order: Order; creditNote: CreditNotePayload } | null>(null);
+  const lastReprintAt = useRef(0);
   useEffect(() => {
     api.order(id).then(setOrder, (e) => setError(e.message));
   }, [id]);
+
+  const reprint = (o: Order) => {
+    void printOrThermal(receiptFromOrder(o));
+    const now = Date.now();
+    if (now - lastReprintAt.current < 500) return;
+    lastReprintAt.current = now;
+    void api
+      .reprintOrder(o.id)
+      .then((res) => {
+        const nextFiscal = {
+          ...(o.fiscal ?? { doc_number: res.doc_number, entry_hash: res.entry_hash }),
+          doc_number: res.doc_number,
+          entry_hash: res.entry_hash,
+          copy_number: res.copy_number,
+        };
+        setOrder((cur) => (cur && cur.id === o.id ? { ...cur, fiscal: nextFiscal } : cur));
+        updatePrintingFiscal(o.client_id, nextFiscal);
+      })
+      .catch(() => null);
+  };
 
   return (
     <Modal
@@ -675,7 +696,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
       footer={
         order && (
           <>
-            <button onClick={() => void printOrThermal(receiptFromOrder(order))}>{t('Reprint')}</button>
+            <button onClick={() => reprint(order)}>{t('Reprint')}</button>
             {order.items.some((i) => i.qty > i.qty_refunded) && <button onClick={() => void printOrThermal(giftFromOrder(order))}>{t('Gift receipt')}</button>}
             <button onClick={() => setDialog('email')}>{t('Email')}</button>
             {order.owed > 0 && (
@@ -706,6 +727,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
             {order.register && ` · ${order.register.name}`}
             {order.customer && ` · ${order.customer}`}
             {order.tax_exempt && ` · ${t('Tax exempt')}`}
+            {order.fiscal?.doc_number && ` · ${order.fiscal.doc_number}`}
           </p>
           {(!order.pos || order.fulfil) && <Fulfilment key={order.status} order={order} onChange={setOrder} />}
           <table>

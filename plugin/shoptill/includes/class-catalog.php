@@ -78,7 +78,15 @@ final class Catalog {
 			add_filter( 'posts_where', $where, 10, 2 );
 		}
 		try {
-			$result = wc_get_products( $args );
+			$result = self::with_catalog_language(
+				static function () use ( $args ) {
+					$lang = self::catalog_language();
+					if ( '' !== $lang && function_exists( 'pll_current_language' ) ) {
+						$args['lang'] = $lang;
+					}
+					return wc_get_products( $args );
+				}
+			);
 		} finally {
 			remove_filter( 'posts_where', $where );
 		}
@@ -114,19 +122,15 @@ final class Catalog {
 	 */
 	public static function product_ids() {
 		global $wpdb;
-		$ids = array_map(
-			'intval',
-			wc_get_products(
-				array(
-					'type'   => array( 'simple', 'variable' ),
-					'status' => array( 'publish', 'private' ),
-					'limit'  => -1,
-					'return' => 'ids',
-				)
-			)
-		);
+		$ids    = self::query_product_ids();
 		$hidden = $wpdb->get_col( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = 'yes'", self::META_HIDDEN ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$ids    = array_values( array_diff( $ids, array_map( 'intval', $hidden ) ) );
+		if ( ! apply_filters( 'shoptill_include_hidden_products', false, null ) ) {
+			$hidden_vis = self::query_product_ids( array( 'visibility' => 'hidden' ) );
+			if ( $hidden_vis ) {
+				$ids = array_values( array_diff( $ids, $hidden_vis ) );
+			}
+		}
 		if ( ! $ids ) {
 			return array();
 		}
@@ -440,7 +444,58 @@ final class Catalog {
 	 */
 	private static function listed( WC_Product $product ) {
 		$id = $product->is_type( 'variation' ) ? $product->get_parent_id() : $product->get_id();
-		return self::is_sellable( $product ) && 'yes' !== get_post_meta( $id, self::META_HIDDEN, true );
+		if ( ! self::is_sellable( $product ) || 'yes' === get_post_meta( $id, self::META_HIDDEN, true ) ) {
+			return false;
+		}
+		if ( ! apply_filters( 'shoptill_include_hidden_products', false, $product ) ) {
+			$check = $product->is_type( 'variation' ) ? wc_get_product( $id ) : $product;
+			if ( $check && 'hidden' === $check->get_catalog_visibility() ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static function catalog_language() {
+		$default = function_exists( 'pll_default_language' ) ? (string) pll_default_language() : '';
+		return sanitize_key( (string) apply_filters( 'shoptill_catalog_language', $default ) );
+	}
+
+	private static function with_catalog_language( callable $fn ) {
+		$lang = self::catalog_language();
+		$prev = null;
+		if ( '' !== $lang && has_action( 'wpml_switch_language' ) ) {
+			$prev = apply_filters( 'wpml_current_language', null ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML language state filter.
+			do_action( 'wpml_switch_language', $lang ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML language switch action.
+		}
+		try {
+			return $fn();
+		} finally {
+			if ( null !== $prev && has_action( 'wpml_switch_language' ) ) {
+				do_action( 'wpml_switch_language', $prev ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML language restore action.
+			}
+		}
+	}
+
+	private static function query_product_ids( array $extra = array() ) {
+		return self::with_catalog_language(
+			static function () use ( $extra ) {
+				$args = array_merge(
+					array(
+						'type'   => array( 'simple', 'variable' ),
+						'status' => array( 'publish', 'private' ),
+						'limit'  => -1,
+						'return' => 'ids',
+					),
+					$extra
+				);
+				$lang = self::catalog_language();
+				if ( '' !== $lang && function_exists( 'pll_current_language' ) ) {
+					$args['lang'] = $lang;
+				}
+				return array_map( 'intval', wc_get_products( $args ) );
+			}
+		);
 	}
 
 	public static function product( WC_Product $product ) {
