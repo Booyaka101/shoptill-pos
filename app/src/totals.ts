@@ -210,7 +210,7 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
     .filter((t) => t.amount !== 0);
   const cartTax = sum([...cartTaxes.values()]);
   const roundedTax = phpRound(cartTax, dp, cfg.rounding_mode);
-  const total = phpRound(phpRound(cartTotal, dp) + roundedTax, dp, cfg.rounding_mode);
+  const total = phpRound(cartTotal + cartTax, dp, cfg.rounding_mode);
   const displaySubtotal = phpRound(sum(results.map((r) => r.displaySubtotal)), dp);
   const lineDisplayTotal = phpRound(total - (shipping?.display ?? 0), dp);
 

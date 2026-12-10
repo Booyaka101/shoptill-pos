@@ -113,6 +113,13 @@ describe('calculate', () => {
     expect(tMulti.taxLines.map((l) => l.amount)).toEqual([0.05, 0.05]);
     expect(tMulti.tax).toBe(0.11);
     expect(tMulti.total).toBe(1.19);
+
+    // Tax-inclusive with round_at_subtotal and deliveryCharge avoids double-rounding drift.
+    const incSub: TaxConfig = { ...gst, round_at_subtotal: true, rounding_mode: 'half_up' };
+    const tInc = calculate([line(11), line(11)], incSub, 6.97);
+    expect(tInc.total).toBe(28.97);
+    expect(tInc.discount).toBe(0);
+    expect(tInc.displayDiscount).toBe(0);
   });
 
   it('charges the shelf price for every tax-inclusive line, whatever the rates', () => {
