@@ -148,7 +148,7 @@ jobs:
           docker compose run --rm --entrypoint php cli -d memory_limit=512M /usr/local/bin/wp core multisite-convert --title="Unsupported network fixture"
           cd app
           SHOPTILL_MULTISITE=1 npx vitest run tests/server/multisite.test.ts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: integration-test-results-hpos-${{ matrix.hpos }}
