@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       ShopTill POS for WooCommerce
  * Description:       In-store point of sale that sells from your WooCommerce catalogue, keeps stock in sync and works offline.
- * Version:           0.10.1
+ * Version:           0.11.0
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Requires Plugins:  woocommerce
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'SHOPTILL_VERSION', '0.10.1' );
+define( 'SHOPTILL_VERSION', '0.11.0' );
 define( 'SHOPTILL_FILE', __FILE__ );
 define( 'SHOPTILL_DIR', plugin_dir_path( __FILE__ ) );
 

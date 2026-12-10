@@ -4,7 +4,7 @@ Tags: point of sale, pos, woocommerce, retail, offline
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.10.1
+Stable tag: 0.11.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -86,6 +86,14 @@ No. ShopTill relies on WooCommerce's native tax engine and order records and is 
 
 == Changelog ==
 
+= 0.11.0 =
+
+* Prevent coupon previews from persisting ghost pending orders, preserve manual discounts across WooCommerce coupon recalculations, and apply stock counts as atomic adjustments.
+* Harden live and offline price-change permissions, separate explicit offline payloads from clock-drift tolerance, flag unprivileged offline overrides for review, prevent backdating into closed register days, and protect login and customer endpoints.
+* Track translated tips cleanly, isolate tax-exclusive cost-of-goods margin in staff reports, exclude trashed web orders from till refund totals, and refuse unsupported Multisite device tokens.
+* Fix subtotal-tax rounding parity across all tax modes (including delivery charges and 0- and 3-decimal currencies), eliminate the LineEditor hook crash, replace native browser dialogs with an accessible modal confirm host, add multi-tab checkout locking, harden USB thermal receipts and keypad/scanner handling, and allow editing failed sync orders back in cart.
+* Clear all WordPress Plugin Check checks with zero errors or warnings and run full WooCommerce legacy and HPOS integration and browser E2E suites in CI.
+
 = 0.10.1 =
 
 * Fix category lists from the API and device cache that could crash the till.
@@ -137,6 +145,9 @@ No. ShopTill relies on WooCommerce's native tax engine and order records and is 
 * First public release: catalogue, selling, payments, receipts, refunds, offline queue, reports with drawer counts, kiosk mode.
 
 == Upgrade Notice ==
+
+= 0.11.0 =
+Hardens security, offline sync, tax and currency parity, receipt printing, and WordPress Plugin Check compliance. Existing offline sales and queued orders stay on the device.
 
 = 0.10.1 =
 Fixes category crashes, login races, tip payments and receipts, and input validation. Existing offline sales stay on the device.
