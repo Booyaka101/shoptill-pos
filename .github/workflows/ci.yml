@@ -92,17 +92,17 @@ jobs:
             sleep 2
           done
           "$ready"
-          docker compose run --rm cli core install --url="$SHOPTILL_URL" --title="ShopTill CI" --admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
-          docker compose run --rm cli plugin install woocommerce --version=11.2.2 --activate
-          docker compose run --rm cli plugin install cost-of-goods-for-woocommerce --version=4.2.3 --activate
-          docker compose run --rm cli plugin activate shoptill
-          docker compose run --rm cli option update woocommerce_custom_orders_table_enabled "${{ matrix.hpos }}"
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli core install --url="$SHOPTILL_URL" --title="ShopTill CI" --admin_user=admin --admin_password=admin --admin_email=admin@example.test --skip-email
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli plugin install woocommerce --version=11.2.2 --activate
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli plugin install cost-of-goods-for-woocommerce --version=4.2.3 --activate
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli plugin activate shoptill
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli option update woocommerce_custom_orders_table_enabled "${{ matrix.hpos }}"
           if [ "${{ matrix.hpos }}" = "yes" ]; then
-            docker compose run --rm cli wc hpos sync
+            docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli wc hpos sync
           fi
-          docker compose run --rm cli rewrite structure '/%postname%/' --hard
-          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive no
-          docker compose run --rm cli option update shoptill_pay_later yes
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli rewrite structure '/%postname%/' --hard
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli eval-file /dev-scripts/seed.php exclusive no
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli option update shoptill_pay_later yes
       - name: Create test-only device credentials
         run: |
           for role in cashier admin; do
@@ -121,31 +121,31 @@ jobs:
         working-directory: app
       - name: Tax-inclusive subtotal-rounding parity and coupon minimums
         run: |
-          docker compose run --rm cli eval-file /dev-scripts/seed.php inclusive yes
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli eval-file /dev-scripts/seed.php inclusive yes
           cd app
           npx vitest run tests/parity tests/server/discounts.test.ts
           npx vitest run tests/server/server.test.ts -t 'loads the shop|checks a minimum spend'
       - name: Tax-inclusive line-rounding parity
         run: |
-          docker compose run --rm cli eval-file /dev-scripts/seed.php inclusive no
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli eval-file /dev-scripts/seed.php inclusive no
           cd app
           npx vitest run tests/parity
       - name: Tax-exclusive subtotal-rounding parity
         run: |
-          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive yes
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli eval-file /dev-scripts/seed.php exclusive yes
           cd app
           npx vitest run tests/parity
       - name: Reset browser test fixtures
         run: |
-          docker compose run --rm cli eval-file /dev-scripts/seed.php exclusive no
-          docker compose run --rm cli option update shoptill_pay_later yes
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli eval-file /dev-scripts/seed.php exclusive no
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli option update shoptill_pay_later yes
       - name: Till browser regressions (HPOS=${{ matrix.hpos }})
         run: npm run e2e
         working-directory: app
       - name: Check fail-closed behavior after Multisite conversion
         if: matrix.hpos == 'no'
         run: |
-          docker compose run --rm cli core multisite-convert --title="Unsupported network fixture"
+          docker compose run --rm -e WP_CLI_PHP_ARGS="-d memory_limit=512M" cli core multisite-convert --title="Unsupported network fixture"
           cd app
           SHOPTILL_MULTISITE=1 npx vitest run tests/server/multisite.test.ts
       - uses: actions/upload-artifact@v4

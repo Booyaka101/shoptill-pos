@@ -79,12 +79,29 @@ describe('calculate', () => {
     expect(withDiscInc.displayDiscount).toBe(2.2);
   });
 
-  it('rounds per tax bucket using cfg.rounding_mode when round_at_subtotal is true', () => {
-    const cfg: TaxConfig = {
+  it('honours cfg.rounding_mode and sums unrounded tax buckets across rates when round_at_subtotal is true', () => {
+    const single: TaxConfig = {
       ...gst,
       prices_include_tax: false,
       round_at_subtotal: true,
       rounding_mode: 'half_down',
+      rates: { '': [{ id: 1, rate: 5, label: 'State', compound: false }] },
+    };
+    // 1.05 * 5% = 0.0525; two lines = 0.105 -> half_down rounds to 0.10, half_up to 0.11.
+    const tDown = calculate([line(1.05), line(1.05)], single);
+    expect(tDown.taxLines.map((l) => l.amount)).toEqual([0.1]);
+    expect(tDown.tax).toBe(0.1);
+    expect(tDown.total).toBe(2.2);
+
+    const tUp = calculate([line(1.05), line(1.05)], { ...single, rounding_mode: 'half_up' });
+    expect(tUp.taxLines.map((l) => l.amount)).toEqual([0.11]);
+    expect(tUp.tax).toBe(0.11);
+    expect(tUp.total).toBe(2.21);
+
+    // Multi-rate cross-bucket sum: 1.08 * 5% = 0.054 per bucket; sum = 0.108 -> rounds to 0.11 like WooCommerce.
+    const multi: TaxConfig = {
+      ...single,
+      rounding_mode: 'half_up',
       rates: {
         '': [
           { id: 1, rate: 5, label: 'State', compound: false },
@@ -92,16 +109,10 @@ describe('calculate', () => {
         ],
       },
     };
-    // 1.05 * 5% = 0.0525; two lines = 0.105 per bucket -> half_down rounds each bucket to 0.10, total tax 0.20.
-    const tDown = calculate([line(1.05), line(1.05)], cfg);
-    expect(tDown.taxLines.map((l) => l.amount)).toEqual([0.1, 0.1]);
-    expect(tDown.tax).toBe(0.2);
-    expect(tDown.total).toBe(2.3);
-
-    const tUp = calculate([line(1.05), line(1.05)], { ...cfg, rounding_mode: 'half_up' });
-    expect(tUp.taxLines.map((l) => l.amount)).toEqual([0.11, 0.11]);
-    expect(tUp.tax).toBe(0.22);
-    expect(tUp.total).toBe(2.32);
+    const tMulti = calculate([line(1.08)], multi);
+    expect(tMulti.taxLines.map((l) => l.amount)).toEqual([0.05, 0.05]);
+    expect(tMulti.tax).toBe(0.11);
+    expect(tMulti.total).toBe(1.19);
   });
 
   it('charges the shelf price for every tax-inclusive line, whatever the rates', () => {

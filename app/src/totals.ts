@@ -208,8 +208,9 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
   const taxLines = [...cartTaxes.entries()]
     .map(([id, amount]) => ({ id, label: rateLabels.get(id) ?? '', amount: phpRound(amount, dp, cfg.rounding_mode) }))
     .filter((t) => t.amount !== 0);
-  const cartTax = sum(taxLines.map((t) => t.amount));
-  const total = phpRound(phpRound(cartTotal, dp) + cartTax, dp);
+  const cartTax = sum([...cartTaxes.values()]);
+  const roundedTax = phpRound(cartTax, dp, cfg.rounding_mode);
+  const total = phpRound(phpRound(cartTotal, dp) + roundedTax, dp, cfg.rounding_mode);
   const displaySubtotal = phpRound(sum(results.map((r) => r.displaySubtotal)), dp);
   const lineDisplayTotal = phpRound(total - (shipping?.display ?? 0), dp);
 
@@ -218,7 +219,7 @@ export function calculate(lines: TotalsLine[], cfg: TaxConfig, deliveryCharge = 
     subtotal: phpRound(subtotal, dp),
     discount: phpRound(subtotal - lineTotalEx, dp),
     taxLines,
-    tax: phpRound(cartTax, dp, cfg.rounding_mode),
+    tax: roundedTax,
     total,
     displaySubtotal,
     displayDiscount: phpRound(inclusive ? displaySubtotal - lineDisplayTotal : subtotal - lineTotalEx, dp),

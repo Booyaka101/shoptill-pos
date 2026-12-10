@@ -123,6 +123,7 @@ final class Catalog {
 	public static function stock() {
 		global $wpdb;
 		// A variation whose stock the parent manages has no quantity of its own in the lookup table.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Direct lookup of live stock-managed products for till sync.
 		$rows = $wpdb->get_results(
 			"SELECT l.product_id, COALESCE( l.stock_quantity, pl.stock_quantity ) AS stock_quantity, l.stock_status
 			FROM {$wpdb->wc_product_meta_lookup} l
@@ -130,7 +131,7 @@ final class Catalog {
 			LEFT JOIN {$wpdb->wc_product_meta_lookup} pl ON pl.product_id = v.post_parent
 			WHERE COALESCE( l.stock_quantity, pl.stock_quantity ) IS NOT NULL",
 			ARRAY_A
-		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		);
 		$out  = array();
 		foreach ( $rows as $row ) {
 			$out[] = array(
@@ -334,6 +335,13 @@ final class Catalog {
 			if ( is_wp_error( $counted ) ) {
 				return $counted;
 			}
+			$stock_id = $product->get_stock_managed_by_id();
+			wp_cache_delete( $stock_id, 'post_meta' );
+			wp_cache_delete( $product->get_id(), 'post_meta' );
+			clean_post_cache( $stock_id );
+			clean_post_cache( $product->get_id() );
+			wc_delete_product_transients( $stock_id );
+			wc_delete_product_transients( $product->get_id() );
 		}
 		if ( $prices ) {
 			$product = wc_get_product( $product->get_id() );

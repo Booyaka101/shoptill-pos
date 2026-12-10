@@ -19,7 +19,7 @@ components retain their own licenses and notices. See [LICENSE](LICENSE),
 provided without warranty.
 
 Runtime dependency notices are included in
-[THIRD-PARTY-NOTICES.md](plugin/shoptill/THIRD-PARTY-NOTICES.md) and ship with
+[THIRD-PARTY-NOTICES.txt](plugin/shoptill/THIRD-PARTY-NOTICES.txt) and ship with
 the plugin.
 
 1. Build the app: `cd app && npm ci && npm run build`. This writes to `plugin/shoptill/app`.

@@ -285,7 +285,14 @@ describe.skipIf(!url || !token)('sales API', () => {
   });
 
   it.skipIf(!adminToken)('takes back an item that was given away', async () => {
-    const order = (await sale({ lines: [{ product_id: product.id, qty: 1, price: 0 }], payments: [] })).json;
+    const order = (
+      await call(
+        'orders',
+        { client_id: clientId(), register_id: register, lines: [{ product_id: product.id, qty: 1, price: 0 }], payments: [], created_at: now() },
+        undefined,
+        adminToken,
+      )
+    ).json;
     expect(order.total).toBe(0);
     const r = await refund(order, { lines: [{ item_id: order.items[0].id, qty: 1 }], restock: true });
     expect(r.status).toBe(200);
