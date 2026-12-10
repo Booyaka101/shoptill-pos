@@ -160,7 +160,7 @@ final class Orders {
 					return $existing;
 				}
 				// A try that died after the order's first save left it pending with META_ATTEMPT and no META_CLIENT_ID.
-				$dead = self::find_by_client_id( $client_id, self::META_ATTEMPT, 'pending' );
+				$dead = self::find_by_client_id( $client_id, self::META_ATTEMPT );
 				if ( $dead && $dead->has_status( 'pending' ) && ! $dead->get_meta( self::META_CLIENT_ID ) ) {
 					self::discard( $dead );
 				}
@@ -1103,13 +1103,13 @@ final class Orders {
 		);
 	}
 
-	private static function find_by_client_id( $client_id, $key = self::META_CLIENT_ID, $status = 'any' ) {
+	private static function find_by_client_id( $client_id, $key = self::META_CLIENT_ID ) {
 		// meta_key/meta_value rather than meta_query: the legacy posts store silently drops meta_query.
 		$orders = wc_get_orders(
 			array(
 				'limit'      => 1,
 				'type'       => 'shop_order',
-				'status'     => $status,
+				'status'     => 'any',
 				'meta_key'   => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
 				'meta_value' => $client_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 			)

@@ -23,12 +23,6 @@ let last = 0;
 // The field focused when the burst began, as it was, so a scan typed over its selected text can be undone.
 let before: { field: HTMLInputElement | HTMLTextAreaElement; value: string } | null = null;
 
-const isEditable = (target: EventTarget | null) =>
-  target instanceof HTMLInputElement ||
-  target instanceof HTMLTextAreaElement ||
-  target instanceof HTMLSelectElement ||
-  (target instanceof HTMLElement && target.isContentEditable);
-
 function restoreBefore() {
   if (before && before.field.value !== before.value) {
     before.field.value = before.value;
@@ -53,11 +47,6 @@ function onKey(e: KeyboardEvent) {
       restoreBefore();
       const code = buffer;
       [...subscribers].forEach((fn) => fn(code));
-    } else if (e.key === 'Enter' && buffer.length > 0 && buffer.length < 4 && !isEditable(e.target)) {
-      // Prevent short scanner bursts from leaking Enter to click whichever button has focus.
-      e.preventDefault();
-      e.stopPropagation();
-      restoreBefore();
     }
     buffer = '';
     before = null;

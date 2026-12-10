@@ -74,7 +74,7 @@ describe('findByCode', () => {
 describe('keyboard-wedge listener', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('uses an 80ms scan gap, clears stale before, blocks <4-char Enter leaks, and resets on navigation keys', () => {
+  it('uses an 80ms scan gap, clears stale before, lets <4-char Enter propagate to Keypad, and resets on navigation keys', () => {
     expect(SCAN_GAP).toBe(80);
     let keyHandler!: (e: unknown) => void;
     let now = 0;
@@ -86,8 +86,6 @@ describe('keyboard-wedge listener', () => {
     class FakeButton {}
     vi.stubGlobal('HTMLInputElement', FakeInput);
     vi.stubGlobal('HTMLTextAreaElement', class {});
-    vi.stubGlobal('HTMLSelectElement', class {});
-    vi.stubGlobal('HTMLElement', class { isContentEditable = false; });
     vi.stubGlobal('Event', class { constructor(public type: string) {} });
     vi.stubGlobal('performance', { now: () => now });
     vi.stubGlobal('window', {
@@ -106,21 +104,25 @@ describe('keyboard-wedge listener', () => {
       return ev;
     };
 
-    // Short 2-char burst on a button blocks Enter leak without triggering onScan.
-    fire('1', button, 100);
-    fire('2', button, 10);
+    // Fast <4-char digit entry (e.g. Keypad macro '500' + Enter) lets Enter propagate without triggering onScan.
+    fire('5', button, 100);
+    fire('0', button, 10);
+    fire('0', button, 10);
     const shortEnter = fire('Enter', button, 10);
-    expect(shortEnter.preventDefault).toHaveBeenCalled();
+    expect(shortEnter.preventDefault).not.toHaveBeenCalled();
+    expect(shortEnter.stopPropagation).not.toHaveBeenCalled();
     expect(onScan).not.toHaveBeenCalled();
 
-    // Gap timeout clears stale `before` reference to `input`.
+    // Gap timeout clears stale `before` reference to `input`, while >=4-char bursts intercept and restore `before`.
     fire('a', input, 100);
     input.value = 'a';
     fire('9', button, 100);
     fire('8', button, 10);
     fire('7', button, 10);
     fire('6', button, 10);
-    fire('Enter', button, 10);
+    const scanEnter = fire('Enter', button, 10);
+    expect(scanEnter.preventDefault).toHaveBeenCalled();
+    expect(scanEnter.stopPropagation).toHaveBeenCalled();
     expect(onScan).toHaveBeenCalledWith('9876');
     expect(input.value).toBe('a');
 
