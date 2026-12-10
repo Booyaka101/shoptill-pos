@@ -4,7 +4,7 @@ Tags: point of sale, pos, woocommerce, retail, offline
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.11.0
+Stable tag: 1.0.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -39,7 +39,8 @@ ShopTill is a till for shops that already run on WooCommerce. Every sale is a no
 * Prices, stock and costs editable from the till by staff who may edit products
 * Costs read from and written to "Cost of Goods for WooCommerce" (WPFactory) or "WooCommerce Cost of Goods" (SkyVerge), frozen at sale time for late-syncing sales
 * The API is scoped: a till's token works for the ShopTill API only, not the rest of WordPress
-* Translatable: 167 strings in the pot file, ready for your language
+* Multi-transport receipt printing (WebUSB, WebSerial, WebBluetooth, Epson ePOS, Star WebPRNT, LocalBridge) with 1bpp GS v 0 raster rendering for CJK/RTL scripts, ESC/POS QR codes (`GS ( k`), and per-rate VAT/GST breakdown tables.
+* Translatable end to end (including all PWA strings via WordPress `shoptill_pwa_messages`), full RTL CSS layout support, locale decimal parsing, 0- and 3-decimal currencies, and configurable scale barcodes.
 
 **Source code and build**
 
@@ -85,6 +86,14 @@ Nothing. This is the free core (including cost-of-goods tracking and ex-tax marg
 No. ShopTill relies on WooCommerce's native tax engine and order records and is not a certified fiscal cash register under country-specific hardware or cryptographic signing mandates (such as German TSE/KassenSichV, French NF525, Italian RT, or Austrian RKSV).
 
 == Changelog ==
+
+= 1.0.0 =
+
+* Global localization and formatting: unified WordPress-to-PWA translation delivery, full RTL CSS layout support, locale-aware decimal and lakh number parsing, 0- and 3-decimal currency scaling, 5-cent Swedish cash rounding, and locale-aware CSV and date formatting.
+* Multi-transport hardware and printing: pluggable WebUSB, WebSerial, WebBluetooth, Epson ePOS, Star WebPRNT, and LocalBridge print transports, 1bpp raster ESC/POS receipts for CJK/Arabic/Hebrew/Thai scripts, native ESC/POS QR codes, configurable scale barcode rules, AZERTY/QWERTZ scanner recovery, and reliable iOS audio/cursor handling.
+* 50k SKU scale and database architecture: replace global MySQL locking with DB-backed per-SKU/coupon lease locks and idempotency ledger, delta stock and tombstone sync endpoints, virtualized product grid, O(1) GTIN/SKU indexes, indexed customer lookup, quick product creation, and lightweight pack-queue counters.
+* Retail counter and shift workflows: register shift open/float/overnight/cash-move/blind-close lifecycle, split-tender refunds with credit notes and card-to-cash caps, atomic exchanges, 4-6 digit cashier PIN switching preserving offline caches, labeled cross-tab parked carts, and a live second-screen customer display.
+* Fiscal ledger, payment contracts, and ecosystem hardening: append-only SHA-256 hash-chained fiscal ledger with gapless sequence numbers, sealed-order tamper protection, tracked reprint copies, Payment_Adapter and ClientPaymentAdapter extension contracts, fail-closed webhook verification, per-rate VAT/GST receipt tables, WPML/Polylang filters, hidden bundle component filtering, and destination delivery tax routing.
 
 = 0.11.0 =
 
@@ -145,6 +154,9 @@ No. ShopTill relies on WooCommerce's native tax engine and order records and is 
 * First public release: catalogue, selling, payments, receipts, refunds, offline queue, reports with drawer counts, kiosk mode.
 
 == Upgrade Notice ==
+
+= 1.0.0 =
+Major global flagship release adding custom database tables for locks, idempotency, shifts, fiscal ledger chains, and delta sync, plus multi-transport raster printing, full i18n/RTL, exchanges, split refunds, PIN switching, and payment extension contracts.
 
 = 0.11.0 =
 Hardens security, offline sync, tax and currency parity, receipt printing, and WordPress Plugin Check compliance. Existing offline sales and queued orders stay on the device.
