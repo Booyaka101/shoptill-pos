@@ -361,8 +361,8 @@ function ShiftPanel({ registerId, onChanged }: { registerId: string; onChanged: 
             inputMode="decimal"
             value={openingFloat}
             onInput={(e) => setOpeningFloat(e.currentTarget.value)}
-            placeholder={t('Shift opening float')}
-            aria-label={t('Shift opening float')}
+            placeholder={t('Starting till float')}
+            aria-label={t('Starting till float')}
           />
           <button type="submit" class="primary" disabled={busy}>
             {busy ? <Spinner /> : t('Open shift')}
@@ -384,8 +384,8 @@ function ShiftPanel({ registerId, onChanged }: { registerId: string; onChanged: 
               inputMode="decimal"
               value={moveAmount}
               onInput={(e) => setMoveAmount(e.currentTarget.value)}
-              placeholder={t('Shift cash amount')}
-              aria-label={t('Shift cash amount')}
+              placeholder={t('Movement amount')}
+              aria-label={t('Movement amount')}
             />
             <input
               value={moveNote}

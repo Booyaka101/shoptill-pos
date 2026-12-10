@@ -1528,12 +1528,12 @@ test('opens, moves cash, and closes a register shift, and switches cashier by PI
     // Open a register shift, record a cash-in move, and close with zero variance.
     await page.getByRole('button', { name: 'Reports', exact: true }).click();
     await expect(page.locator('.shift-bar')).toBeVisible({ timeout: 15_000 });
-    await page.getByLabel('Shift opening float').fill('100');
+    await page.getByLabel('Starting till float').fill('100');
     await page.getByRole('button', { name: 'Open shift' }).click();
     await expect(page.locator('.shift-bar')).toContainText(/Shift #\d+ open/, { timeout: 15_000 });
 
     await page.getByLabel('Shift cash direction').selectOption('in');
-    await page.getByLabel('Shift cash amount').fill('25');
+    await page.getByLabel('Movement amount').fill('25');
     await page.getByLabel('Shift cash note').fill('Change bank');
     await page.getByRole('button', { name: 'Record shift move' }).click();
     await expect(page.locator('.shift-bar')).toContainText('$125.00', { timeout: 15_000 });
