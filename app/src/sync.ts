@@ -434,13 +434,17 @@ export async function saveEdited(p: Product) {
   const old = products.value.get(p.id);
   products.value = new Map(products.value).set(p.id, p);
   await (await db()).put('products', p);
+  await applyStockRows([{ id: p.id, stock_quantity: p.stock_quantity, stock_status: p.stock_status }]);
   if (old && p.price !== null && old.price !== p.price) {
     cart.value = {
       ...cart.value,
       lines: cart.value.lines.map((l) => (l.productId === p.id && l.price === l.listPrice ? { ...l, price: p.price!, listPrice: p.price, cost: p.cost ?? undefined } : l)),
     };
   }
-  channel?.postMessage('products');
+  channel?.postMessage({
+    products: true,
+    stock: [{ id: p.id, stock_quantity: p.stock_quantity, stock_status: p.stock_status }],
+  });
   // Variations sharing the stock changed with it.
   if (p.stock_id && p.stock_id !== p.id) await pollStock().catch(() => {});
 }
@@ -492,12 +496,20 @@ async function otherTabChanged(data: unknown) {
     }
     return;
   }
-  const sent = (data as { synced?: typeof synced.value } | null)?.synced;
+  const msg = (data && typeof data === 'object' ? data : null) as {
+    synced?: typeof synced.value;
+    products?: boolean;
+    stock?: { id: number; stock_quantity: number | null; stock_status: string }[];
+  } | null;
+  const sent = msg?.synced;
+  const productsChanged = data === 'products' || !!msg?.products;
+  const stockRows = Array.isArray(msg?.stock) ? msg.stock : null;
   if (sent) {
-    synced.value = { ...synced.value, ...sent };
+    synced.value = capSynced({ ...synced.value, ...sent });
     stockTaken++;
   }
-  if (sent || data === 'products') await loadProducts();
+  if (sent || productsChanged) await loadProducts();
+  if (stockRows?.length) await applyStockRows(stockRows);
   await loadQueue();
 }
 
@@ -598,6 +610,17 @@ async function takeStock(lines: SaleLine[]) {
     if (dec) rows.push({ id: p.id, stock_quantity: cur.stock_quantity - dec, stock_status: cur.stock_status });
   }
   await applyStockRows(rows);
+  if (rows.length) {
+    const tx = (await db()).transaction('products', 'readwrite');
+    await Promise.all(
+      rows.map(async (r) => {
+        const cached = await tx.store.get(r.id);
+        if (cached) await tx.store.put({ ...cached, stock_quantity: r.stock_quantity, stock_status: r.stock_status });
+      }),
+    );
+    await tx.done;
+  }
+  return rows;
 }
 
 function capSynced(next: Record<string, { id: number; number: string }>): Record<string, { id: number; number: string }> {
@@ -627,9 +650,9 @@ async function doFlush() {
       const sent = await updateQueued(d, item.client_id, () => null);
       // Off the queue and onto the stock in the same tick, so the sale is never counted twice or not at all.
       queue.value = queue.value.filter((q) => q.client_id !== item.client_id);
-      await takeStock((item.payload.lines ?? []) as SaleLine[]);
+      const stockRows = await takeStock((item.payload.lines ?? []) as SaleLine[]);
       waits ||= !!item.payload.fulfil;
-      channel?.postMessage({ synced: { [item.client_id]: synced.value[item.client_id] } });
+      channel?.postMessage({ synced: { [item.client_id]: synced.value[item.client_id] }, stock: stockRows });
       const to = sent?.email_to;
       if (to) {
         api.email(order.id, to).then(

@@ -1512,9 +1512,10 @@ test('opens, moves cash, and closes a register shift, and switches cashier by PI
     // Switch account to admin so we can verify PIN handoff back to cashier and manage shifts.
     await page.getByRole('button', { name: 'Sign out' }).click();
     await signIn(page, 'admin', 'admin');
-    const adminLabel = (await page.locator('button.status-pill').innerText()).trim();
+    const switchBtn = page.locator('button[title="Switch cashier (PIN)"]');
+    const adminLabel = (await switchBtn.innerText()).trim();
 
-    await page.locator('button.status-pill').click();
+    await switchBtn.click();
     const pinModal = modal(page);
     await expect(pinModal).toContainText('Switch cashier');
     for (const d of ['4', '3', '2', '1']) {
@@ -1522,7 +1523,7 @@ test('opens, moves cash, and closes a register shift, and switches cashier by PI
     }
     await pinModal.getByRole('button', { name: 'Unlock', exact: true }).click();
     await expect(page.locator('.modal')).toHaveCount(0, { timeout: 15_000 });
-    await expect(page.locator('button.status-pill')).not.toHaveText(adminLabel, { timeout: 10_000 });
+    await expect(switchBtn).not.toHaveText(adminLabel, { timeout: 10_000 });
 
     // Open a register shift, record a cash-in move, and close with zero variance.
     await page.getByRole('button', { name: 'Reports', exact: true }).click();
@@ -1542,6 +1543,6 @@ test('opens, moves cash, and closes a register shift, and switches cashier by PI
     await expect(page.locator('.shift-bar')).toContainText(/Shift #\d+ closed/, { timeout: 15_000 });
     await expect(page.locator('.shift-bar')).toContainText('Variance $0.00');
   } finally {
-    wp('eval', "$u = get_user_by('login', 'cashier'); if ($u) { delete_user_meta($u->ID, 'shoptill_pin_hash'); } global $wpdb; $t = $wpdb->prefix . 'shoptill_shifts'; if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)) === $t) { $wpdb->query($wpdb->prepare(\"UPDATE {$t} SET status = 'closed', closed_at = %d WHERE register_id = %s AND status = 'open'\", time(), 'main')); }");
+    wp('eval', "$u = get_user_by('login', 'cashier'); if ($u) { delete_user_meta($u->ID, '_shoptill_pin_hash'); } global $wpdb; $t = $wpdb->prefix . 'shoptill_shifts'; if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)) === $t) { $wpdb->query($wpdb->prepare(\"UPDATE {$t} SET status = 'closed', closed_at = %d WHERE register_id = %s AND status = 'open'\", time(), 'main')); }");
   }
 });

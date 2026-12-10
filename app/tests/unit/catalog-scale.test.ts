@@ -260,4 +260,22 @@ describe('catalog scale indices and decoupled stock', () => {
     expect(state.stockById.value.get(77)?.stock_quantity).toBe(8);
     expect(state.lastSync.value).toBe(1_700_000_500);
   });
+
+  it('updates productStock(p) in saveEdited() even when stockById holds a prior cached count', async () => {
+    const state = await import('../../src/state');
+    const sync = await import('../../src/sync');
+
+    const initial = makeProduct({ id: 205, name: 'Espresso Beans', stock_quantity: 5, stock_status: 'instock' });
+    mocks.productStore.set(205, initial);
+    state.products.value = new Map([[205, initial]]);
+    state.stockById.value = new Map([[205, { stock_quantity: 5, stock_status: 'instock' }]]);
+    expect(state.productStock(initial)).toEqual({ stock_quantity: 5, stock_status: 'instock' });
+
+    const edited = makeProduct({ id: 205, name: 'Espresso Beans', stock_quantity: 20, stock_status: 'instock' });
+    await sync.saveEdited(edited);
+
+    expect(state.productStock(edited)).toEqual({ stock_quantity: 20, stock_status: 'instock' });
+    expect(state.stockById.value.get(205)).toEqual({ stock_quantity: 20, stock_status: 'instock' });
+    expect(mocks.productStore.get(205)?.stock_quantity).toBe(20);
+  });
 });
