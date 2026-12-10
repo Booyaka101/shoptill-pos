@@ -157,8 +157,12 @@ describe.skipIf(!url || !token)('sales API', () => {
 
   it('gives a coupon use back when the sale is refused', async () => {
     for (const _ of [1, 2]) expect((await sale({ coupons: ['ONCE'], payments: [{ method: 'cash', amount: 0.01 }] })).json.code).toBe('shoptill_underpaid');
+    const orderIds = () =>
+      JSON.parse(wp('eval', `echo wp_json_encode(wc_get_orders(array('limit' => -1, 'status' => 'any', 'return' => 'ids')));`).toString()) as number[];
+    const beforeOrders = orderIds();
     const preview = await call('orders/preview', { lines: [{ product_id: product.id, qty: 1 }], coupons: ['ONCE'] });
     expect(preview.status).toBe(200);
+    expect(orderIds()).toEqual(beforeOrders);
   });
 
   it('refuses an overpaid sale made online', async () => {

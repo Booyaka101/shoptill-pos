@@ -69,7 +69,16 @@ final class Orders {
 		}
 
 		// As in create_unlocked(): with tax-inclusive prices a minimum spend is checked against the order's tax too.
-		$order->update_taxes();
+		// Sum item taxes in memory instead of calling $order->update_taxes(), which calls $order->save() and
+		// would persist a ghost pending order on every preview request.
+		$cart_taxes = array();
+		foreach ( $items as $item ) {
+			$taxes = $item->get_taxes();
+			foreach ( (array) ( $taxes['total'] ?? array() ) as $rate_id => $tax ) {
+				$cart_taxes[ $rate_id ] = ( $cart_taxes[ $rate_id ] ?? 0.0 ) + (float) $tax;
+			}
+		}
+		$order->set_cart_tax( WC_Tax::round( array_sum( array_map( 'wc_round_tax_total', $cart_taxes ) ) ) );
 		$discounts = new WC_Discounts( $order );
 		$coupons   = array();
 		foreach ( self::coupon_codes( $payload ) as $code ) {
