@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { listenForScans, SCAN_GAP } from './barcode';
 import { uid } from './cart';
 import { getKv, setKv } from './db';
+import { t } from './i18n';
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])';
@@ -105,7 +106,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
       <div class={`modal${props.wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={props.title} ref={ref} tabIndex={-1}>
         <header>
           <h2>{props.title}</h2>
-          <button class="icon" aria-label="Close" onClick={props.onClose}>
+          <button class="icon" aria-label={t('Close')} onClick={props.onClose}>
             ✕
           </button>
         </header>
@@ -198,7 +199,7 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
   return (
     <div class="keypad" ref={pad}>
       {KEYS.map((k) => (
-        <button key={k} type="button" onClick={() => press(k)} aria-label={k === '⌫' ? 'Backspace' : k}>
+        <button key={k} type="button" onClick={() => press(k)} aria-label={k === '⌫' ? t('Backspace') : k}>
           {k}
         </button>
       ))}
@@ -242,9 +243,9 @@ export function ConfirmHost() {
     confirmQueue.value = confirmQueue.value.slice(1);
     resolve(ok);
   };
-  const title = options.title ?? (options.alert ? 'Notice' : 'Confirm');
-  const confirmLabel = options.confirmLabel ?? (options.alert ? 'OK' : 'Confirm');
-  const cancelLabel = options.cancelLabel ?? 'Cancel';
+  const title = options.title ?? (options.alert ? t('Notice') : t('Confirm'));
+  const confirmLabel = options.confirmLabel ?? (options.alert ? t('OK') : t('Confirm'));
+  const cancelLabel = options.cancelLabel ?? t('Cancel');
   return (
     <Modal
       title={title}
@@ -347,14 +348,14 @@ export function StorageWarningBanner({ show }: { show: boolean }) {
   if (!show) return null;
   return (
     <div class="banner" role="alert">
-      <strong>Offline storage is not marked persistent in this browser.</strong>
-      <span>Add ShopTill to your Home Screen and keep this device synced so browser storage cleanup does not remove unsynced sales.</span>
+      <strong>{t('Offline storage is not marked persistent in this browser.')}</strong>
+      <span>{t('Add ShopTill to your Home Screen and keep this device synced so browser storage cleanup does not remove unsynced sales.')}</span>
     </div>
   );
 }
 
 export function Spinner() {
-  return <span class="spinner" aria-label="Loading" />;
+  return <span class="spinner" aria-label={t('Loading')} />;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Product } from '../../src/api';
-import { addProduct, couponKey, effectiveDiscounts, emptyCart, totals, wireLines, type Cart } from '../../src/cart';
+import { addProduct, cashRoundedTotal, couponKey, effectiveDiscounts, emptyCart, totals, wireLines, type Cart } from '../../src/cart';
 import type { TaxConfig } from '../../src/totals';
 
 const product = (id: number, price: number, extra: Partial<Product> = {}): Product => ({
@@ -133,5 +133,13 @@ describe('couponKey', () => {
     const key = couponKey(cart);
     expect(couponKey({ ...cart, lines: [{ ...cart.lines[0], discount: 3 }], cartDiscount: { type: 'fixed', value: 1 } })).toBe(key);
     expect(couponKey({ ...cart, lines: [{ ...cart.lines[0], qty: 2 }] })).not.toBe(key);
+  });
+});
+
+describe('cashRoundedTotal', () => {
+  it('delegates to 5c Swedish rounding when enabled and leaves other totals intact', () => {
+    expect(cashRoundedTotal(12.98, '5c')).toEqual({ cashDue: 13, roundingDiff: 0.02 });
+    expect(cashRoundedTotal(12.97, '5c', 'half_even')).toEqual({ cashDue: 12.95, roundingDiff: -0.02 });
+    expect(cashRoundedTotal(12.98, 'none')).toEqual({ cashDue: 12.98, roundingDiff: 0 });
   });
 });

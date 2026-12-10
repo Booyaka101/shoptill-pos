@@ -1,9 +1,10 @@
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
-import { api, config, type Order } from '../api';
+import { api, config, type CreditNotePayload, type Order } from '../api';
 import { listenForScans } from '../barcode';
 import type { Receipt } from '../db';
 import { kick, printReceipt as thermal, printer, type ThermalStoreInfo } from '../escpos';
+import { t } from '../i18n';
 import { decimals, money, round } from '../money';
 import { sellCode } from '../selling';
 import { boot, online, queue } from '../state';
@@ -108,7 +109,7 @@ export function receiptFromOrder(o: Order): Receipt {
     fulfil: o.fulfil ? { how: o.fulfil, to: o.shipping_address } : undefined,
     delivery:
       o.shipping_total > 0
-        ? { label: o.shipping_method || 'Delivery', amount: inclusive ? o.shipping_total + o.shipping_tax : o.shipping_total }
+        ? { label: o.shipping_method || t('Delivery'), amount: inclusive ? o.shipping_total + o.shipping_tax : o.shipping_total }
         : undefined,
     register: o.register?.name ?? '',
     cashier: o.cashier_name ?? '',
@@ -118,29 +119,94 @@ export function receiptFromOrder(o: Order): Receipt {
   };
 }
 
-export function ReceiptView({ r }: { r: Receipt }) {
+/** Credit-note receipt built from a server refund/exchange credit note payload. */
+export function creditNoteReceipt(order: Order, cn: CreditNotePayload): Receipt {
+  const methods = boot.value?.payment_methods ?? {};
+  const lines = [t('Credit note #{number} for Order #{order}', { number: cn.number, order: order.number }), cn.reason].filter(Boolean);
+  return {
+    client_id: `${order.client_id}:cn:${cn.refund_id}`,
+    number: cn.number,
+    date: (cn.created_at || Date.now() / 1000) * 1000,
+    lines: [],
+    subtotal: cn.total,
+    discount: 0,
+    coupons: [],
+    taxes: cn.tax_total ? [{ label: t('Tax refunded'), amount: cn.tax_total }] : [],
+    tax: cn.tax_total,
+    total: cn.total,
+    prices_include_tax: order.prices_include_tax,
+    payments: cn.payments.map((p) => ({
+      method: p.method,
+      label: p.label ?? methods[p.method] ?? p.method,
+      amount: p.amount,
+    })),
+    customer: order.customer,
+    email: order.email,
+    note: lines.join('\n'),
+    register: order.register?.name ?? '',
+    cashier: order.cashier_name ?? '',
+    refunded: cn.total,
+  };
+}
+
+export function CreditNoteModal({ order, creditNote, onClose }: { order: Order; creditNote: CreditNotePayload; onClose: () => void }) {
+  const r = creditNoteReceipt(order, creditNote);
+  return (
+    <Modal
+      title={t('Credit note #{number}', { number: creditNote.number })}
+      onClose={onClose}
+      footer={
+        <>
+          <button onClick={() => void printOrThermal(r)}>{printer.connected.value ? t('Print') : t('Print credit note')}</button>
+          <button class="primary" onClick={onClose} autofocus>
+            {t('Done')}
+          </button>
+        </>
+      }
+    >
+      <div class="sale-done">
+        <p class="change">
+          {t('Refunded')} <strong>{money(creditNote.total)}</strong>
+        </p>
+        <p class="muted small">{t('Original order #{number}', { number: order.number })}</p>
+        <div class="receipt-preview">
+          <ReceiptView r={r} creditNote={creditNote} originalOrder={order.number} />
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function ReceiptView({ r, creditNote, originalOrder }: { r: Receipt; creditNote?: CreditNotePayload; originalOrder?: string }) {
   const store = boot.value?.store;
   const number = r.number ?? synced.value[r.client_id]?.number ?? null;
   return (
     <div class={`receipt w${store?.width ?? '80'}`}>
       {store?.logo && <img class="logo" src={store.logo} alt="" />}
       <h3>{store?.store_name ?? config.shopName}</h3>
-      {r.gift ? <div class="copy">Gift receipt</div> : r.copy && <div class="copy">Copy</div>}
-      {r.taxExempt && !r.gift && <div class="copy">Tax exempt</div>}
+      {creditNote ? <div class="copy">{t('Credit note')}</div> : r.gift ? <div class="copy">{t('Gift receipt')}</div> : r.copy && <div class="copy">{t('Copy')}</div>}
+      {r.taxExempt && !r.gift && !creditNote && <div class="copy">{t('Tax exempt')}</div>}
       {store?.address.map((a) => <div key={a}>{a}</div>)}
       {store?.phone && <div>{store.phone}</div>}
       {store?.header && <div class="pre">{store.header}</div>}
-      {store?.tax_number && <div>Tax no. {store.tax_number}</div>}
+      {store?.tax_number && <div>{t('Tax no. {number}', { number: store.tax_number })}</div>}
       <hr />
       <div class="row">
-        <span>{number ? `Order #${number}` : 'Order pending sync'}</span>
+        <span>
+          {creditNote
+            ? t('Credit note #{number}', { number: creditNote.number })
+            : number
+              ? t('Order #{number}', { number })
+              : t('Order pending sync')}
+        </span>
         <span>{shopDateTime(r.date / 1000)}</span>
       </div>
-      {r.register && <div>Register: {r.register}</div>}
-      {r.cashier && <div>Served by: {r.cashier}</div>}
-      {r.customer && !r.gift && <div>Customer: {r.customer}</div>}
-      {r.fulfil && !r.gift && <div class="pre">{r.fulfil.how === 'collect' ? 'To collect' : ['Deliver to', ...r.fulfil.to].join('\n')}</div>}
-      <hr />
+      {creditNote && originalOrder && <div>{t('Original order #{number}', { number: originalOrder })}</div>}
+      {r.register && <div>{t('Register: {name}', { name: r.register })}</div>}
+      {r.cashier && <div>{t('Served by: {name}', { name: r.cashier })}</div>}
+      {r.customer && !r.gift && <div>{t('Customer: {name}', { name: r.customer })}</div>}
+      {r.fulfil && !r.gift && <div class="pre">{r.fulfil.how === 'collect' ? t('To collect') : [t('Deliver to'), ...r.fulfil.to].join('\n')}</div>}
+      {r.lines.length > 0 && <hr />}
       {r.lines.map((l, i) => (
         <div class="item" key={i}>
           <div class="row">
@@ -151,10 +217,10 @@ export function ReceiptView({ r }: { r: Receipt }) {
           </div>
           {(l.meta || (store?.show_sku && l.sku)) && <div class="sub">{[l.meta, store?.show_sku ? l.sku : ''].filter(Boolean).join(' · ')}</div>}
           {l.qty > 1 && !r.gift && <div class="sub">@ {money(l.unit)}</div>}
-          {l.discount > 10 ** -(decimals() + 1) && !r.gift && <div class="sub">Discount −{money(l.discount)}</div>}
+          {l.discount > 10 ** -(decimals() + 1) && !r.gift && <div class="sub">{t('Discount −{amount}', { amount: money(l.discount) })}</div>}
         </div>
       ))}
-      {!r.gift && <Takings r={r} />}
+      {!r.gift && <Takings r={r} isCreditNote={!!creditNote} />}
       {store?.footer && (
         <>
           <hr />
@@ -166,17 +232,20 @@ export function ReceiptView({ r }: { r: Receipt }) {
 }
 
 /** Everything on a receipt about money, which a gift receipt leaves out. */
-function Takings({ r }: { r: Receipt }) {
+function Takings({ r, isCreditNote = false }: { r: Receipt; isCreditNote?: boolean }) {
   return (
     <>
       <hr />
       <div class="row">
-        <span>Subtotal</span>
+        <span>{t('Subtotal')}</span>
         <span>{money(r.subtotal)}</span>
       </div>
       {r.discount > 10 ** -(decimals() + 1) && (
         <div class="row">
-          <span>Discount{r.coupons.length ? ` (${r.coupons.map((c) => c.code).join(', ')})` : ''}</span>
+          <span>
+            {t('Discount')}
+            {r.coupons.length ? ` (${r.coupons.map((c) => c.code).join(', ')})` : ''}
+          </span>
           <span>−{money(r.discount)}</span>
         </div>
       )}
@@ -193,26 +262,26 @@ function Takings({ r }: { r: Receipt }) {
         </div>
       ))}
       {!r.prices_include_tax &&
-        r.taxes.map((t, i) => (
+        r.taxes.map((tax, i) => (
           <div class="row" key={i}>
-            <span>{t.label}</span>
-            <span>{money(t.amount)}</span>
+            <span>{tax.label}</span>
+            <span>{money(tax.amount)}</span>
           </div>
         ))}
       <div class="row total">
-        <span>Total</span>
+        <span>{isCreditNote ? t('Credit total') : t('Total')}</span>
         <span>{money(r.total)}</span>
       </div>
       {r.prices_include_tax &&
-        r.taxes.map((t, i) => (
+        r.taxes.map((tax, i) => (
           <div class="row sub" key={i}>
-            <span>Includes {t.label}</span>
-            <span>{money(t.amount)}</span>
+            <span>{t('Includes {label}', { label: tax.label })}</span>
+            <span>{money(tax.amount)}</span>
           </div>
         ))}
       {r.taxExempt && r.taxes.length === 0 && (
         <div class="row sub">
-          <span>Tax exempt</span>
+          <span>{t('Tax exempt')}</span>
           <span>{money(0)}</span>
         </div>
       )}
@@ -223,10 +292,10 @@ function Takings({ r }: { r: Receipt }) {
             <span>{p.label}</span>
             <span>{money(p.tendered ?? p.amount)}</span>
           </div>
-          {p.reference && <div class="sub">Ref: {p.reference}</div>}
+          {p.reference && <div class="sub">{t('Ref: {reference}', { reference: p.reference })}</div>}
           {p.change !== undefined && p.change > 0 && (
             <div class="row">
-              <span>Change</span>
+              <span>{t('Change')}</span>
               <span>{money(p.change)}</span>
             </div>
           )}
@@ -234,13 +303,13 @@ function Takings({ r }: { r: Receipt }) {
       ))}
       {(r.owed ?? 0) > 0 && (
         <div class="row">
-          <span>To pay later</span>
+          <span>{t('To pay later')}</span>
           <span>{money(r.owed!)}</span>
         </div>
       )}
-      {r.refunded > 0 && (
+      {r.refunded > 0 && !isCreditNote && (
         <div class="row">
-          <span>Refunded</span>
+          <span>{t('Refunded')}</span>
           <span>−{money(r.refunded)}</span>
         </div>
       )}
@@ -269,7 +338,7 @@ export function EmailReceipt({ orderId, clientId, initial, onClose }: { orderId:
     try {
       if (orderId) await api.email(orderId, to);
       const now = orderId ? true : await emailReceipt(clientId!, to);
-      setMessage(now ? `Sent to ${to}.` : `It goes to ${to} as soon as the sale reaches the shop.`);
+      setMessage(now ? t('Sent to {email}.', { email: to }) : t('It goes to {email} as soon as the sale reaches the shop.', { email: to }));
       setSent(true);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
@@ -278,18 +347,18 @@ export function EmailReceipt({ orderId, clientId, initial, onClose }: { orderId:
     }
   };
   return (
-    <Modal title="Email receipt" onClose={onClose}>
+    <Modal title={t('Email receipt')} onClose={onClose}>
       <form class="form" onSubmit={send}>
-        <input type="email" value={email} onInput={(e) => setEmail(e.currentTarget.value)} placeholder="customer@example.com" required autofocus aria-label="Email" />
-        {orderId && !online.value && <p class="muted">Emailing needs a connection.</p>}
+        <input type="email" value={email} onInput={(e) => setEmail(e.currentTarget.value)} placeholder="customer@example.com" required autofocus aria-label={t('Email')} />
+        {orderId && !online.value && <p class="muted">{t('Emailing needs a connection.')}</p>}
         {message && <p>{message}</p>}
         {sent ? (
           <button type="button" class="primary" onClick={onClose}>
-            Done
+            {t('Done')}
           </button>
         ) : (
           <button class="primary" disabled={busy || (orderId ? !online.value : !clientId)}>
-            {busy ? <Spinner /> : 'Send'}
+            {busy ? <Spinner /> : t('Send')}
           </button>
         )}
       </form>
@@ -300,21 +369,21 @@ export function EmailReceipt({ orderId, clientId, initial, onClose }: { orderId:
 function SaveStatus({ clientId }: { clientId: string }) {
   const saved = synced.value[clientId];
   const queued = queue.value.find((q) => q.client_id === clientId);
-  if (saved) return <p class="muted">Saved as order #{saved.number}.</p>;
+  if (saved) return <p class="muted">{t('Saved as order #{number}.', { number: saved.number })}</p>;
   if (queued?.status === 'failed') {
     return (
       <p class="error" role="alert">
-        The shop refused this sale: {queued.error}{' '}
+        {t('The shop refused this sale: {error}', { error: queued.error ?? '' })}{' '}
         <button class="link" onClick={() => void retryQueued(clientId)}>
-          Try again
+          {t('Try again')}
         </button>
       </p>
     );
   }
-  if (queued && !online.value) return <p class="muted">Offline. The sale is kept on this device and goes to the shop when the connection is back.</p>;
-  if (queued?.error) return <p class="warn">Not saved to the shop yet ({queued.error}). The till keeps trying.</p>;
-  if (queued) return <p class="muted">Saving to the shop…</p>;
-  return <p class="muted">Saved.</p>;
+  if (queued && !online.value) return <p class="muted">{t('Offline. The sale is kept on this device and goes to the shop when the connection is back.')}</p>;
+  if (queued?.error) return <p class="warn">{t('Not saved to the shop yet ({error}). The till keeps trying.', { error: queued.error })}</p>;
+  if (queued) return <p class="muted">{t('Saving to the shop…')}</p>;
+  return <p class="muted">{t('Saved.')}</p>;
 }
 
 /** Shown after a sale: change due, print, email, next sale. Scanning the next item starts the next sale. */
@@ -332,16 +401,16 @@ export function SaleDone({ receipt, change, onClose }: { receipt: Receipt; chang
   );
   return (
     <Modal
-      title="Sale complete"
+      title={t('Sale complete')}
       onClose={onClose}
       wide
       footer={
         <>
-          <button onClick={() => void printOrThermal(receipt)}>{printer.connected.value ? 'Print' : 'Print receipt'}</button>
-          <button onClick={() => void printOrThermal({ ...receipt, gift: true })}>Gift receipt</button>
-          <button onClick={() => setEmailing(true)}>Email receipt</button>
+          <button onClick={() => void printOrThermal(receipt)}>{printer.connected.value ? t('Print') : t('Print receipt')}</button>
+          <button onClick={() => void printOrThermal({ ...receipt, gift: true })}>{t('Gift receipt')}</button>
+          <button onClick={() => setEmailing(true)}>{t('Email receipt')}</button>
           <button class="primary" onClick={onClose} autofocus>
-            New sale
+            {t('New sale')}
           </button>
         </>
       }
@@ -349,15 +418,15 @@ export function SaleDone({ receipt, change, onClose }: { receipt: Receipt; chang
       <div class="sale-done">
         {change > 0 ? (
           <p class="change">
-            Change <strong>{money(change)}</strong>
+            {t('Change')} <strong>{money(change)}</strong>
           </p>
         ) : (receipt.owed ?? 0) > 0 ? (
           <p class="change">
-            To pay later <strong>{money(receipt.owed!)}</strong>
+            {t('To pay later')} <strong>{money(receipt.owed!)}</strong>
           </p>
         ) : (
           <p class="change">
-            Paid <strong>{money(receipt.total)}</strong>
+            {t('Paid')} <strong>{money(receipt.total)}</strong>
           </p>
         )}
         <SaveStatus clientId={receipt.client_id} />

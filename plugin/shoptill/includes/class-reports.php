@@ -14,7 +14,7 @@ final class Reports {
 	/**
 	 * Every status a sale can be in once it's made, custom ones from other plugins included.
 	 */
-	private static function statuses() {
+	public static function statuses() {
 		return array_values( array_diff( array_keys( wc_get_order_statuses() ), array( 'wc-pending', 'wc-failed', 'wc-cancelled', 'wc-checkout-draft' ) ) );
 	}
 
@@ -43,6 +43,8 @@ final class Reports {
 		$by_method         = array();
 		$by_product        = array();
 		$by_cashier        = array();
+		$by_tax            = array();
+		$sku_cache         = array();
 		$costed_net_ex_tax = 0.0;
 		$decimals          = wc_get_price_decimals();
 		$totals     = array(
@@ -100,11 +102,14 @@ final class Reports {
 				$id  = $item->get_variation_id() ? $item->get_variation_id() : $item->get_product_id();
 				$key = $id ? (string) $id : 'custom:' . $item->get_name();
 				if ( ! isset( $by_product[ $key ] ) ) {
-					$product            = $item->get_product();
+					if ( $id && ! array_key_exists( $id, $sku_cache ) ) {
+						$prod             = $item->get_product();
+						$sku_cache[ $id ] = $prod ? $prod->get_sku() : '';
+					}
 					$by_product[ $key ] = array(
-						'key'   => $key,
-						'name'  => $item->get_name(),
-						'sku'   => $product ? $product->get_sku() : '',
+						'key'      => $key,
+						'name'     => $item->get_name(),
+						'sku'      => $id ? ( $sku_cache[ $id ] ?? '' ) : '',
 						'qty'      => 0,
 						'refunded' => 0,
 						'sales'    => 0.0,
@@ -154,6 +159,8 @@ final class Reports {
 			}
 			++$by_cashier[ $cashier ]['orders'];
 			$by_cashier[ $cashier ]['sales'] += (float) $order->get_total();
+
+			self::accumulate_order_tax( $by_tax, $order, 1.0 );
 		}
 
 		// Web orders too, when their customer paid at the till.
@@ -177,94 +184,22 @@ final class Reports {
 		}
 
 		// Refunds count on the day they are given, whichever day the sale was.
-		$refund_pages = self::pages(
-			array(
-				'type'         => 'shop_order_refund',
-				'date_created' => $range,
-			)
-		);
-		// A method switched off since still names the refunds it gave.
 		$methods = Settings::payment_methods() + Settings::method_labels();
-		foreach ( $refund_pages as $refunds ) {
-			$parents = array_unique(
-				array_map(
-					static function ( $refund ) {
-						return $refund->get_parent_id();
-					},
-					$refunds
-				)
-			);
-			// One query for which of the refunded orders were till sales, rather than loading each one.
-			$pos     = $parents ? wc_get_orders(
-				array(
-					'created_via' => Plugin::SOURCE,
-					'post__in'    => $parents,
-					'type'        => 'shop_order',
-					'limit'       => -1,
-					'return'      => 'ids',
-				)
-			) : array();
-			$trashed = $parents ? wc_get_orders(
-				array(
-					'post__in' => $parents,
-					'status'   => array( 'trash' ),
-					'type'     => 'shop_order',
-					'limit'    => -1,
-					'return'   => 'ids',
-				)
-			) : array();
-			// A refund with no register of its own was given in wp-admin; it still counts against
-			// the register its sale was rung up on. Those parents are few, and loading them one
-			// refund at a time is a query per refund on a busy day, so they are loaded together.
-			$own_register = array();
-			$unsettled    = array();
-			foreach ( $refunds as $refund ) {
-				if ( $refund->get_meta( Orders::META_REGISTER ) ) {
-					$own_register[ $refund->get_id() ] = true;
-				} elseif ( in_array( $refund->get_parent_id(), $pos, true ) ) {
-					$unsettled[] = $refund->get_parent_id();
-				}
+		foreach ( self::matching_refunds( $range, $register_id ) as $entry ) {
+			$refund    = $entry['refund'];
+			$is_pos    = $entry['is_pos'];
+			$amount    = (float) $refund->get_amount();
+			if ( $is_pos ) {
+				$totals['refunds'] += $amount;
+				$totals['tax']     += (float) $refund->get_total_tax();
+				self::accumulate_order_tax( $by_tax, $refund, 1.0 );
+			} else {
+				$totals['web_refunds'] += $amount;
 			}
-			$sale_register = array();
-			foreach ( array_chunk( array_unique( $unsettled ), 200 ) as $chunk ) {
-				$loaded = wc_get_orders(
-					array(
-						'post__in' => $chunk,
-						'limit'    => -1,
-					)
-				);
-				foreach ( $loaded as $parent ) {
-					$sale_register[ $parent->get_id() ] = self::on_register( $parent, $register_id );
-				}
-			}
-			foreach ( $refunds as $refund ) {
-				if ( in_array( $refund->get_parent_id(), $trashed, true ) ) {
-					continue;
-				}
-				// A web order refunded at the till paid its cash out of the drawer too.
-				$at_till = in_array( $refund->get_parent_id(), $pos, true ) || isset( $own_register[ $refund->get_id() ] );
-				if ( ! $at_till ) {
-					continue;
-				}
-				$on_register = self::on_register( $refund, $register_id )
-					|| ( '' !== $register_id && ! empty( $sale_register[ $refund->get_parent_id() ] ) );
-				if ( ! $on_register ) {
-					continue;
-				}
-				$amount = (float) $refund->get_amount();
-				if ( in_array( $refund->get_parent_id(), $pos, true ) ) {
-					$totals['refunds'] += $amount;
-					$totals['tax']     += (float) $refund->get_total_tax();
-				} else {
-					$totals['web_refunds'] += $amount;
-				}
-				// What came off a debt was never in the drawer, so only the rest counts against a method.
-				$paid_back = $amount - Orders::off_owed( $refund );
-				if ( $paid_back > 0.1 * pow( 10, -$decimals ) ) {
-					$method = $refund->get_meta( Orders::META_REFUND_BY );
-					$method = $method ? $method : 'unrecorded';
-					self::add( $by_method, $method, $methods[ $method ] ?? __( 'Not recorded', 'shoptill' ), 0, $paid_back );
-				}
+			// What came off a debt was never in the drawer, so only the rest counts against a method.
+			$paid_back = $amount - Orders::off_owed( $refund );
+			if ( $paid_back > 0.1 * pow( 10, -$decimals ) ) {
+				self::add_refund_methods( $by_method, $refund, $paid_back, $methods, $decimals );
 			}
 		}
 
@@ -296,6 +231,7 @@ final class Reports {
 			$totals['cost']     = round( $totals['cost'], $decimals );
 			$totals['uncosted'] = round( $totals['uncosted'], $decimals );
 			$totals['profit']   = round( $costed_net_ex_tax - $totals['cost'], $decimals );
+			$totals['margin']   = $costed_net_ex_tax > 0 ? round( 100 * $totals['profit'] / $costed_net_ex_tax, 2 ) : 0.0;
 		} else {
 			unset( $totals['cost'], $totals['uncosted'] );
 			foreach ( $by_product as &$row ) {
@@ -319,7 +255,161 @@ final class Reports {
 			'by_method'   => self::rounded( $by_method, array( 'sales', 'refunds' ), $decimals ),
 			'by_product'  => self::rounded( $by_product, $with_costs ? array( 'sales', 'cost' ) : array( 'sales' ), $decimals ),
 			'by_cashier'  => self::rounded( $by_cashier, array( 'sales' ), $decimals ),
+			'by_tax'      => self::rounded( $by_tax, array( 'net', 'tax', 'gross' ), $decimals ),
 		);
+	}
+
+	/**
+	 * Sums cash refunds given on till sales or at the till for web orders in a date range.
+	 *
+	 * @param string $range       WooCommerce date_created range string.
+	 * @param string $register_id Register ID filter.
+	 * @return float
+	 */
+	public static function cash_refunds_in_range( $range, $register_id ) {
+		$decimals = wc_get_price_decimals();
+		$methods  = Settings::payment_methods() + Settings::method_labels();
+		$bucket   = array();
+		foreach ( self::matching_refunds( $range, $register_id ) as $entry ) {
+			$refund    = $entry['refund'];
+			$paid_back = (float) $refund->get_amount() - Orders::off_owed( $refund );
+			if ( $paid_back > 0.1 * pow( 10, -$decimals ) ) {
+				self::add_refund_methods( $bucket, $refund, $paid_back, $methods, $decimals );
+			}
+		}
+		return isset( $bucket['cash'] ) ? (float) $bucket['cash']['refunds'] : 0.0;
+	}
+
+	private static function matching_refunds( $range, $register_id ) {
+		$refund_pages = self::pages(
+			array(
+				'type'         => 'shop_order_refund',
+				'date_created' => $range,
+			)
+		);
+		foreach ( $refund_pages as $refunds ) {
+			$parents = array_unique(
+				array_map(
+					static function ( $refund ) {
+						return $refund->get_parent_id();
+					},
+					$refunds
+				)
+			);
+			$pos     = $parents ? wc_get_orders(
+				array(
+					'created_via' => Plugin::SOURCE,
+					'post__in'    => $parents,
+					'type'        => 'shop_order',
+					'limit'       => -1,
+					'return'      => 'ids',
+				)
+			) : array();
+			$trashed = $parents ? wc_get_orders(
+				array(
+					'post__in' => $parents,
+					'status'   => array( 'trash' ),
+					'type'     => 'shop_order',
+					'limit'    => -1,
+					'return'   => 'ids',
+				)
+			) : array();
+			$own_register = array();
+			$unsettled    = array();
+			foreach ( $refunds as $refund ) {
+				if ( $refund->get_meta( Orders::META_REGISTER ) ) {
+					$own_register[ $refund->get_id() ] = true;
+				} elseif ( in_array( $refund->get_parent_id(), $pos, true ) ) {
+					$unsettled[] = $refund->get_parent_id();
+				}
+			}
+			$sale_register = array();
+			foreach ( array_chunk( array_unique( $unsettled ), 200 ) as $chunk ) {
+				$loaded = wc_get_orders(
+					array(
+						'post__in' => $chunk,
+						'limit'    => -1,
+					)
+				);
+				foreach ( $loaded as $parent ) {
+					$sale_register[ $parent->get_id() ] = self::on_register( $parent, $register_id );
+				}
+			}
+			foreach ( $refunds as $refund ) {
+				if ( in_array( $refund->get_parent_id(), $trashed, true ) ) {
+					continue;
+				}
+				$is_pos  = in_array( $refund->get_parent_id(), $pos, true );
+				$at_till = $is_pos || isset( $own_register[ $refund->get_id() ] );
+				if ( ! $at_till ) {
+					continue;
+				}
+				$on_register = self::on_register( $refund, $register_id )
+					|| ( '' !== $register_id && ! empty( $sale_register[ $refund->get_parent_id() ] ) );
+				if ( ! $on_register ) {
+					continue;
+				}
+				yield array(
+					'refund' => $refund,
+					'is_pos' => $is_pos,
+				);
+			}
+		}
+	}
+
+	private static function add_refund_methods( array &$by_method, $refund, $paid_back, array $methods, $decimals ) {
+		$refund_legs = $refund->get_meta( Orders::META_REFUND_PAYMENTS );
+		if ( is_array( $refund_legs ) && $refund_legs ) {
+			$leg_sum = array_sum( wp_list_pluck( $refund_legs, 'amount' ) );
+			$scale   = $leg_sum > 0 ? min( 1.0, $paid_back / $leg_sum ) : 0.0;
+			foreach ( $refund_legs as $leg ) {
+				$m   = $leg['method'] ?? 'unrecorded';
+				$amt = round( (float) ( $leg['amount'] ?? 0 ) * $scale, $decimals );
+				if ( $amt > 0 ) {
+					self::add( $by_method, $m, $leg['label'] ?? ( $methods[ $m ] ?? __( 'Not recorded', 'shoptill' ) ), 0, $amt );
+				}
+			}
+			return;
+		}
+		$method = $refund->get_meta( Orders::META_REFUND_BY );
+		$method = $method ? $method : 'unrecorded';
+		self::add( $by_method, $method, $methods[ $method ] ?? __( 'Not recorded', 'shoptill' ), 0, $paid_back );
+	}
+
+	private static function accumulate_order_tax( array &$by_tax, \WC_Abstract_Order $order, $sign = 1.0 ) {
+		$rate_meta = array();
+		foreach ( $order->get_items( 'tax' ) as $tax_item ) {
+			/** @var \WC_Order_Item_Tax $tax_item */
+			$rate_id               = (int) $tax_item->get_rate_id();
+			$rate_meta[ $rate_id ] = array(
+				'label' => (string) $tax_item->get_label(),
+				'rate'  => (float) $tax_item->get_rate_percent(),
+			);
+			if ( ! isset( $by_tax[ $rate_id ] ) ) {
+				$by_tax[ $rate_id ] = array(
+					'rate_id' => $rate_id,
+					'label'   => $rate_meta[ $rate_id ]['label'],
+					'rate'    => $rate_meta[ $rate_id ]['rate'],
+					'net'     => 0.0,
+					'tax'     => 0.0,
+					'gross'   => 0.0,
+				);
+			}
+			$tax_amt                       = $sign * ( (float) $tax_item->get_tax_total() + (float) $tax_item->get_shipping_tax_total() );
+			$by_tax[ $rate_id ]['tax']    += $tax_amt;
+			$by_tax[ $rate_id ]['gross']  += $tax_amt;
+		}
+		foreach ( array_merge( $order->get_items(), $order->get_items( 'shipping' ) ) as $item ) {
+			$taxes = $item->get_taxes();
+			$net   = $sign * (float) $item->get_total();
+			foreach ( (array) ( $taxes['total'] ?? array() ) as $rate_id => $amount ) {
+				$rid = (int) $rate_id;
+				if ( isset( $by_tax[ $rid ] ) ) {
+					$by_tax[ $rid ]['net']   += $net;
+					$by_tax[ $rid ]['gross'] += $net;
+				}
+			}
+		}
 	}
 
 	/**
@@ -452,7 +542,7 @@ final class Reports {
 		return 'shoptill_' . $list . '_' . $day;
 	}
 
-	private static function each_order( array $args ) {
+	public static function each_order( array $args ) {
 		foreach ( self::pages( $args ) as $orders ) {
 			yield from $orders;
 		}
@@ -494,7 +584,7 @@ final class Reports {
 		return array_values( $rows );
 	}
 
-	private static function on_register( $order, $register_id ) {
+	public static function on_register( $order, $register_id ) {
 		if ( '' === $register_id ) {
 			return true;
 		}

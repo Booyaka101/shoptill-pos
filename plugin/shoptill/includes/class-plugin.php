@@ -13,6 +13,7 @@ final class Plugin {
 	public static function init() {
 		Schema::ensure();
 		Settings::init();
+		Catalog::init();
 		Rest::init();
 		App::init();
 		Admin::init();

@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { emptyCart, uid, wireLines } from '../cart';
-import type { Receipt } from '../db';
+import { clearCheckoutSession, saveCheckoutSession, type Receipt } from '../db';
 import { kick, printer } from '../escpos';
-import { decimals, money, quickCash, round } from '../money';
-import { boot, cart, cartTotals, checkingOut, heldCart, notify, online, register, acquireCheckoutLock, releaseCheckoutLock } from '../state';
+import { t, tn } from '../i18n';
+import { applyCashRounding, decimals, money, parseAmount, quickCash, round } from '../money';
+import { autoPrint } from '../prefs';
+import { boot, cart, cartTotals, checkingOut, heldCart, notify, online, publishCustomerDisplay, register, acquireCheckoutLock, releaseCheckoutLock } from '../state';
 import { saleChime } from '../sound';
 import { enqueue, shopNow } from '../sync';
 import { phpRound } from '../totals';
 import { amountToCents, centsToAmount, confirmAction, Keypad, Modal, Spinner } from '../ui';
 import { addressLines } from './customer';
-import { SaleDone } from './receipt';
+import { printOrThermal, SaleDone } from './receipt';
 
 interface Tender {
   method: string;
@@ -21,7 +23,7 @@ interface Tender {
 }
 
 export function Checkout({ onClose }: { onClose: () => void }) {
-  const t = cartTotals.value!;
+  const tot = cartTotals.value!;
   const methods = Object.entries(boot.value?.payment_methods ?? {});
   const dp = decimals();
   const rec = cart.value.recovery;
@@ -38,14 +40,18 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const [method, setMethod] = useState(methods[0]?.[0] ?? 'cash');
   const [reference, setReference] = useState('');
   const [tip, setTip] = useState(() => rec?.tip ?? 0);
+  const [customTipOpen, setCustomTipOpen] = useState(false);
+  const [customTipInput, setCustomTipInput] = useState('');
   const showTips = !!boot.value?.tips && payments.length === 0;
-  const tipTotal = round(t.total + tip);
+  const tipTotal = round(tot.total + tip);
   const paid = round(payments.reduce((s, p) => s + p.amount, 0));
   const remaining = round(tipTotal - paid);
-  const [cents, setCents] = useState(amountToCents(tipTotal, dp));
+  const { cashDue, roundingDiff } = applyCashRounding(remaining, boot.value?.cash_rounding);
+  const activeDue = method === 'cash' && remaining > 0 ? cashDue : remaining;
+  const [cents, setCents] = useState(amountToCents(activeDue, dp));
   useEffect(() => {
-    if (!payments.length) setCents(amountToCents(tipTotal, dp));
-  }, [tipTotal]);
+    if (!payments.length) setCents(amountToCents(activeDue, dp));
+  }, [tipTotal, method, boot.value?.cash_rounding]);
   const [done, setDone] = useState<{ receipt: Receipt; change: number } | null>(null);
   useEffect(() => {
     checkingOut.value = true;
@@ -60,6 +66,43 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const lastTake = useRef({ at: 0, method: '' });
   const [saving, setSaving] = useState(false);
 
+  // Persist in-progress split payments / tips so a tab crash or reload can resume them.
+  useEffect(() => {
+    if (done) return;
+    if (payments.length > 0 || tip > 0) {
+      void saveCheckoutSession({
+        client_id: clientId,
+        cart: cart.value,
+        payments,
+        tip,
+        updated_at: Date.now(),
+        user_id: boot.value?.user.id,
+      });
+    }
+  }, [payments, tip, done]);
+
+  // Keep customer-facing 2nd display updated during checkout.
+  useEffect(() => {
+    if (!boot.value || done) return;
+    publishCustomerDisplay({
+      type: 'checkout',
+      storeName: boot.value.store.store_name,
+      currency: boot.value.currency,
+      lines: cart.value.lines.map((l, i) => ({
+        name: l.name,
+        qty: l.qty,
+        price: l.price,
+        total: tot.lines[i]?.display ?? l.price * l.qty,
+        discount: l.discount,
+      })),
+      subtotal: tot.displaySubtotal,
+      discount: tot.displayDiscount,
+      tax: tot.tax,
+      total: tipTotal,
+      due: activeDue,
+    });
+  }, [tipTotal, activeDue, done]);
+
   if (done) {
     return <SaleDone receipt={done.receipt} change={done.change} onClose={onClose} />;
   }
@@ -68,20 +111,21 @@ export function Checkout({ onClose }: { onClose: () => void }) {
     if (finishing.current) return;
     if (
       payments.length &&
-      !(await confirmAction('Close without finishing the sale? The payments taken so far will be dropped, so refund any card payment on the terminal.', {
-        title: 'Discard payments?',
-        confirmLabel: 'Close checkout',
+      !(await confirmAction(t('Close without finishing the sale? The payments taken so far will be dropped, so refund any card payment on the terminal.'), {
+        title: t('Discard payments?'),
+        confirmLabel: t('Close checkout'),
         danger: true,
       }))
     ) {
       return;
     }
+    await clearCheckoutSession().catch(() => {});
     onClose();
   };
 
   const suggest = (amount: number) => setCents(amountToCents(amount, dp));
 
-  const finish = async (all: Tender[], payLater = false) => {
+  const finish = async (all: Tender[], payLater = false, cashRoundingDelta = 0) => {
     const c = cart.value;
     if (finishing.current || !c.lines.length) return;
     finishing.current = true;
@@ -108,6 +152,10 @@ export function Checkout({ onClose }: { onClose: () => void }) {
       const lines = wireLines(c, dp);
       const couponTotal = phpRound(Object.values(c.couponDiscounts).reduce((s, d) => s + d, 0), dp);
       const isExempt = !!(c.taxExempt?.exempt || c.customer?.is_vat_exempt);
+      const receiptTotal = round(tipTotal + cashRoundingDelta);
+      const fees: { label: string; amount: number }[] = [];
+      if (tip > 0) fees.push({ label: t('Tip'), amount: tip });
+      if (cashRoundingDelta !== 0) fees.push({ label: t('Cash rounding'), amount: cashRoundingDelta });
       const receipt: Receipt = {
         client_id: clientId,
         number: null,
@@ -116,19 +164,20 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           name: l.name,
           qty: l.qty,
           unit: l.price,
-          total: t.lines[i].display,
-          discount: round(t.lines[i].displaySubtotal - t.lines[i].display),
+          total: tot.lines[i].display,
+          discount: round(tot.lines[i].displaySubtotal - tot.lines[i].display),
           sku: l.sku,
           meta: l.meta,
         })),
-        subtotal: t.displaySubtotal,
-        discount: t.displayDiscount,
+        subtotal: tot.displaySubtotal,
+        discount: tot.displayDiscount,
         coupons: c.coupons.map((code, i) => ({ code, discount: c.coupons.length === 1 ? couponTotal : i === 0 ? couponTotal : 0 })),
-        taxes: t.taxLines.map((x) => ({ label: x.label, amount: x.amount })),
-        tax: t.tax,
-        total: tipTotal,
-        fees: tip > 0 ? [{ label: 'Tip', amount: tip }] : undefined,
+        taxes: tot.taxLines.map((x) => ({ label: x.label, amount: x.amount })),
+        tax: tot.tax,
+        total: receiptTotal,
+        fees: fees.length ? fees : undefined,
         prices_include_tax: b.tax.prices_include_tax,
+        cashRoundingDiff: cashRoundingDelta || undefined,
         taxExempt: isExempt || undefined,
         payments: all.map(({ method, label, amount, tendered, change, reference }) => ({ method, label, amount, tendered, change, ...(reference ? { reference } : {}) })),
         customer: c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '',
@@ -139,7 +188,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
         register: register.value?.name ?? '',
         cashier: b.user.name,
         refunded: 0,
-        owed: payLater ? round(tipTotal - all.reduce((s, p) => s + p.amount, 0)) : 0,
+        owed: payLater ? round(receiptTotal - all.reduce((s, p) => s + p.amount, 0)) : 0,
       };
       await enqueue(
         {
@@ -163,7 +212,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
             payments: all.map(({ method, amount, tendered, reference }) => ({ method, amount, tendered, reference })),
             created_at: shopNow(),
             offline: !online.value,
-            expected_total: tipTotal,
+            expected_total: receiptTotal,
             pay_later: payLater || undefined,
             tip: tip > 0 ? tip : undefined,
             tax_exempt: c.taxExempt?.exempt ? c.taxExempt : c.customer?.is_vat_exempt ? { exempt: true } : undefined,
@@ -171,14 +220,25 @@ export function Checkout({ onClose }: { onClose: () => void }) {
         },
         { clearCart: true, replaceClientId: c.recovery?.replacingClientId },
       );
+      await clearCheckoutSession().catch(() => {});
       heldCart.value = null;
       cart.value = emptyCart();
       checkingOut.value = false;
+      const totalChange = all.reduce((s, p) => s + (p.change ?? 0), 0);
       // Cash went into the drawer, so the drawer opens: the one POS sound every
       // shop knows. Only when a thermal printer is connected (the kick rides USB).
       if (printer.connected.value && all.some((p) => p.method === 'cash')) void kick();
+      if (autoPrint.value && printer.connected.value) void printOrThermal(receipt);
+      publishCustomerDisplay({
+        type: 'receipt',
+        storeName: b.store.store_name,
+        currency: b.currency,
+        total: receiptTotal,
+        change: totalChange,
+        receipt,
+      });
       saleChime();
-      setDone({ receipt, change: all.reduce((s, p) => s + (p.change ?? 0), 0) });
+      setDone({ receipt, change: totalChange });
     } catch (e) {
       finishing.current = false;
       setSaving(false);
@@ -195,24 +255,30 @@ export function Checkout({ onClose }: { onClose: () => void }) {
     lastTake.current = { at: Date.now(), method };
     const label = boot.value?.payment_methods[method] ?? method;
     let tender: Tender;
+    let cashRoundingDelta = 0;
     if (method === 'cash') {
-      const applied = Math.min(amount, remaining);
+      const targetDue = boot.value?.cash_rounding === '5c' ? cashDue : remaining;
+      const settlesCash = amount >= targetDue;
+      const applied = Math.min(amount, targetDue);
+      if (settlesCash && boot.value?.cash_rounding === '5c') cashRoundingDelta = roundingDiff;
       tender = { method, label, amount: applied, tendered: amount, change: round(amount - applied) };
     } else {
       tender = { method, label, amount: Math.min(amount, remaining), reference: reference.trim() || undefined };
     }
     const next = tender.amount > 0 ? [...payments, tender] : payments;
-    const left = round(tipTotal - next.reduce((s, p) => s + p.amount, 0));
+    const left = round(tipTotal + cashRoundingDelta - next.reduce((s, p) => s + p.amount, 0));
     setPayments(next);
     setReference('');
-    if (left <= 0) void finish(next);
+    if (left <= 0) void finish(next, false, cashRoundingDelta);
     else suggest(left);
   };
 
   const removePayment = (i: number) => {
     const next = payments.filter((_, j) => j !== i);
     setPayments(next);
-    suggest(round(tipTotal - next.reduce((s, p) => s + p.amount, 0)));
+    const nextRem = round(tipTotal - next.reduce((s, p) => s + p.amount, 0));
+    const nextDue = method === 'cash' ? applyCashRounding(nextRem, boot.value?.cash_rounding).cashDue : nextRem;
+    suggest(nextDue);
   };
 
   const entered = centsToAmount(cents, dp);
@@ -233,15 +299,15 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const customerLabel = c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '';
 
   return (
-    <Modal title={`Charge ${money(tipTotal)}`} onClose={() => void close()} wide>
+    <Modal title={t('Charge {amount}', { amount: money(tipTotal) })} onClose={() => void close()} wide>
       <div class="checkout">
         <div class="checkout-left">
           <details class="checkout-summary">
             <summary>
               <span>
-                Order summary ({itemCount} item{itemCount === 1 ? '' : 's'}){customerLabel ? ` · ${customerLabel}` : ''}
+                {t('Order summary')} ({tn('{count} item', '{count} items', itemCount)}){customerLabel ? ` · ${customerLabel}` : ''}
               </span>
-              <span>{money(t.total)}</span>
+              <span>{money(tot.total)}</span>
             </summary>
             <ul>
               {c.lines.map((l, i) => (
@@ -249,37 +315,37 @@ export function Checkout({ onClose }: { onClose: () => void }) {
                   <span>
                     {l.qty} × {l.name}
                   </span>
-                  <span class="num">{money(t.lines[i].display)}</span>
+                  <span class="num">{money(tot.lines[i].display)}</span>
                 </li>
               ))}
-              {t.displayDiscount > 0 && (
+              {tot.displayDiscount > 0 && (
                 <li class="muted">
-                  <span>Discounts</span>
-                  <span class="num">−{money(t.displayDiscount)}</span>
+                  <span>{t('Discounts')}</span>
+                  <span class="num">−{money(tot.displayDiscount)}</span>
                 </li>
               )}
-              {t.shipping && (
+              {tot.shipping && (
                 <li class="muted">
-                  <span>Delivery</span>
-                  <span class="num">{money(t.shipping.display)}</span>
+                  <span>{t('Delivery')}</span>
+                  <span class="num">{money(tot.shipping.display)}</span>
                 </li>
               )}
               {(c.taxExempt?.exempt || c.customer?.is_vat_exempt) ? (
                 <li class="muted">
-                  <span>Tax</span>
-                  <span class="num">Tax exempt</span>
+                  <span>{t('Tax')}</span>
+                  <span class="num">{t('Tax exempt')}</span>
                 </li>
               ) : (
-                t.tax > 0 && (
+                tot.tax > 0 && (
                   <li class="muted">
-                    <span>{boot.value?.tax.prices_include_tax ? 'Includes tax' : 'Tax'}</span>
-                    <span class="num">{money(t.tax)}</span>
+                    <span>{boot.value?.tax.prices_include_tax ? t('Includes tax') : t('Tax')}</span>
+                    <span class="num">{money(tot.tax)}</span>
                   </li>
                 )
               )}
               {tip > 0 && (
                 <li class="muted">
-                  <span>Tip</span>
+                  <span>{t('Tip')}</span>
                   <span class="num">{money(tip)}</span>
                 </li>
               )}
@@ -287,13 +353,38 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           </details>
           {showTips && (
             <div class="tips">
-              <p class="muted small" style="margin:0">Add a tip?</p>
+              <p class="muted small" style="margin:0">{t('Add a tip?')}</p>
               <div class="quick">
-                <button class={tip === 0 ? 'active' : ''} aria-pressed={tip === 0} onClick={() => setTip(0)}>No tip</button>
-                <button class={tip === round(t.total * 0.1) ? 'active' : ''} aria-pressed={tip === round(t.total * 0.1)} onClick={() => setTip(round(t.total * 0.1))}>10%</button>
-                <button class={tip === round(t.total * 0.15) ? 'active' : ''} aria-pressed={tip === round(t.total * 0.15)} onClick={() => setTip(round(t.total * 0.15))}>15%</button>
-                <button class={tip === round(t.total * 0.2) ? 'active' : ''} aria-pressed={tip === round(t.total * 0.2)} onClick={() => setTip(round(t.total * 0.2))}>20%</button>
+                <button class={!customTipOpen && tip === 0 ? 'active' : ''} aria-pressed={!customTipOpen && tip === 0} onClick={() => (setCustomTipOpen(false), setTip(0))}>{t('No tip')}</button>
+                <button class={tip === round(tot.total * 0.1) ? 'active' : ''} aria-pressed={tip === round(tot.total * 0.1)} onClick={() => (setCustomTipOpen(false), setTip(round(tot.total * 0.1)))}>10%</button>
+                <button class={tip === round(tot.total * 0.15) ? 'active' : ''} aria-pressed={tip === round(tot.total * 0.15)} onClick={() => (setCustomTipOpen(false), setTip(round(tot.total * 0.15)))}>15%</button>
+                <button class={tip === round(tot.total * 0.2) ? 'active' : ''} aria-pressed={tip === round(tot.total * 0.2)} onClick={() => (setCustomTipOpen(false), setTip(round(tot.total * 0.2)))}>20%</button>
+                <button type="button" class={customTipOpen ? 'active' : ''} aria-pressed={customTipOpen} onClick={() => setCustomTipOpen((v) => !v)}>
+                  {t('Custom')}
+                </button>
               </div>
+              {customTipOpen && (
+                <form
+                  class="inline"
+                  style="margin-top:0.4rem"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const v = parseAmount(customTipInput);
+                    if (Number.isNaN(v) || v < 0) return notify(t('That is not a number.'), 'error');
+                    setTip(round(v));
+                    setCustomTipOpen(false);
+                  }}
+                >
+                  <input
+                    inputMode="decimal"
+                    value={customTipInput}
+                    onInput={(e) => setCustomTipInput(e.currentTarget.value)}
+                    placeholder={t('Custom tip')}
+                    aria-label={t('Custom tip')}
+                  />
+                  <button type="submit">{t('Apply')}</button>
+                </form>
+              )}
             </div>
           )}
           <div class="methods">
@@ -304,9 +395,14 @@ export function Checkout({ onClose }: { onClose: () => void }) {
             ))}
           </div>
           <div class="due">
-            <span>{payments.length ? 'Left to pay' : 'To pay'}</span>
-            <strong>{money(remaining)}</strong>
+            <span>{payments.length ? t('Left to pay') : t('To pay')}</span>
+            <strong>{money(activeDue)}</strong>
           </div>
+          {method === 'cash' && Math.abs(roundingDiff) > 0 && remaining > 0 && (
+            <p class="muted small" style="margin:0">
+              {t('Cash rounding: {diff}', { diff: `${roundingDiff > 0 ? '+' : '−'}${money(Math.abs(roundingDiff))}` })}
+            </p>
+          )}
           {payments.length > 0 && (
             <ul class="tenders">
               {payments.map((p, i) => (
@@ -322,9 +418,9 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           )}
           {remaining <= 0 ? null : method === 'cash' ? (
             <div class="quick">
-              {quickCash(remaining).map((v) => (
+              {quickCash(activeDue).map((v) => (
                 <button key={v} onClick={() => take(v)}>
-                  {v === remaining ? 'Exact' : money(v)}
+                  {v === activeDue ? t('Exact') : money(v)}
                 </button>
               ))}
             </div>
@@ -339,29 +435,29 @@ export function Checkout({ onClose }: { onClose: () => void }) {
                   if (entered > 0 && remaining > 0) take(entered);
                 }
               }}
-              placeholder="Reference (optional)"
-              aria-label="Payment reference"
+              placeholder={t('Reference (optional)')}
+              aria-label={t('Payment reference')}
             />
           )}
           {remaining <= 0 && (
-            <p class="muted">Nothing left to pay.</p>
+            <p class="muted">{t('Nothing left to pay.')}</p>
           )}
           {boot.value?.pay_later && cart.value.customer && remaining > 0 && (
             <button
               onClick={async () => {
                 const ok = await confirmAction(
                   `Put ${money(remaining)} on ${cart.value.customer!.first_name || cart.value.customer!.email}'s account?`,
-                  { title: 'Pay later', confirmLabel: 'Put on account' },
+                  { title: t('Pay later'), confirmLabel: t('Put on account') },
                 );
                 if (ok) void finish(payments, true);
               }}
             >
-              Pay later
+              {t('Pay later')}
             </button>
           )}
           {remaining <= 0 && (
             <button class="primary big" onClick={() => void finish(payments)}>
-              Complete sale
+              {t('Complete sale')}
             </button>
           )}
         </div>
@@ -369,14 +465,14 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           <div class="entry" aria-live="polite">
             {money(entered)}
           </div>
-          <Keypad cents={cents} suggestion={`${tipTotal}:${payments.length}`} onChange={setCents} onEnter={(typed) => take(centsToAmount(typed, dp))} />
+          <Keypad cents={cents} suggestion={`${tipTotal}:${payments.length}:${method}`} onChange={setCents} onEnter={(typed) => take(centsToAmount(typed, dp))} />
           {overpayNonCash && <p class="warn small">Only {money(remaining)} can go on {boot.value?.payment_methods[method]}.</p>}
           <button class="primary big" disabled={entered <= 0 || remaining <= 0} onClick={() => take(entered)}>
-            {method === 'cash' && entered > remaining
-              ? `Take ${money(entered)}, change ${money(entered - remaining)}`
-              : entered < remaining
+            {method === 'cash' && entered > activeDue
+              ? `Take ${money(entered)}, change ${money(entered - activeDue)}`
+              : entered < activeDue
                 ? `Take ${money(entered)} (split)`
-                : `Take ${money(Math.min(entered, remaining))}`}
+                : `Take ${money(Math.min(entered, activeDue))}`}
           </button>
         </div>
       </div>

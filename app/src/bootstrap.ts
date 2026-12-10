@@ -21,6 +21,7 @@ export function normalizeBootstrap(raw: Bootstrap): Bootstrap {
     next.states = states;
   }
   if (raw.caps !== undefined) next.caps = asRecord<boolean | undefined>(raw.caps);
+  if (raw.i18n !== undefined) next.i18n = asRecord<string>(raw.i18n);
   if (raw.store !== undefined) {
     next.store = {
       ...raw.store,

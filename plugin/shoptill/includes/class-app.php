@@ -116,23 +116,31 @@ final class App {
 			return;
 		}
 
+		$locale = determine_locale();
+		$bcp47  = str_replace( '_', '-', $locale );
+		$rtl    = is_rtl();
 		$config = array(
 			'restRoot' => esc_url_raw( rest_url( Rest::NS . '/' ) ),
 			'appUrl'   => self::url(),
 			'swUrl'    => self::file_url( 'sw.js' ),
 			'version'  => SHOPTILL_VERSION,
 			'shopName' => self::shop_name(),
+			'locale'   => $locale,
+			'bcp47'    => $bcp47,
+			'rtl'      => $rtl,
 		);
 
 		$html = file_get_contents( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 		$html = strtr(
 			$html,
 			array(
+				'<html lang="en">'          => '<html lang="' . esc_attr( $bcp47 ) . '" dir="' . esc_attr( $rtl ? 'rtl' : 'ltr' ) . '">',
 				'./assets/'                 => esc_url( plugins_url( 'app/assets/', SHOPTILL_FILE ) ),
 				'./icon-192.png'            => esc_url( plugins_url( 'app/icon-192.png', SHOPTILL_FILE ) ),
 				'./icon.svg'                => esc_url( plugins_url( 'app/icon.svg', SHOPTILL_FILE ) ),
 				'/pos/manifest.webmanifest' => esc_url( self::file_url( 'manifest.webmanifest' ) ),
-				'<title>POS</title>'        => '<title>' . esc_html( self::shop_name() ) . ' POS</title>',
+				/* translators: %s: shop name */
+				'<title>POS</title>'        => '<title>' . esc_html( sprintf( __( '%s POS', 'shoptill' ), self::shop_name() ) ) . '</title>',
 			)
 		);
 		$json   = wp_json_encode( $config, JSON_HEX_TAG | JSON_HEX_AMP );
@@ -152,8 +160,9 @@ final class App {
 	private static function manifest() {
 		$dir = plugins_url( 'app/', SHOPTILL_FILE );
 		return array(
-			'name'             => self::shop_name() . ' POS',
-			'short_name'       => 'POS',
+			/* translators: %s: shop name */
+			'name'             => sprintf( __( '%s POS', 'shoptill' ), self::shop_name() ),
+			'short_name'       => __( 'POS', 'shoptill' ),
 			'start_url'        => self::url(),
 			'scope'            => self::url(),
 			'display'          => 'standalone',

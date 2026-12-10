@@ -156,7 +156,7 @@ function onKey(e: KeyboardEvent) {
 }
 
 // A UPC-A code is an EAN-13 with a leading zero, and scanners and shops write it either way.
-const gtinKey = (s: string) => (/^\d+$/.test(s) ? s.replace(/^0+/, '') : s);
+export const gtinKey = (s: string) => (/^\d+$/.test(s) ? s.replace(/^0+/, '') : s);
 
 /** Verifies a GS1 Mod-10 check digit for EAN-8, UPC-A, EAN-13, or GTIN-14 barcodes. */
 export function isValidGtinCheckDigit(code: string): boolean {
@@ -169,7 +169,7 @@ export function isValidGtinCheckDigit(code: string): boolean {
 }
 
 /** Expands a UPC-E code to the UPC-A it stands for, or leaves anything else alone. */
-function upceToUpca(code: string): string {
+export function upceToUpca(code: string): string {
   // Eight digits with a number system of 0 or 1, or seven without one, is a compressed UPC-A.
   if (!/^\d+$/.test(code) || (code.length !== 7 && (code.length !== 8 || !/^[01]/.test(code)))) return code;
   const ns = code.length === 8 ? code[0] : '0';

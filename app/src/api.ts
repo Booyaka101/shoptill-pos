@@ -12,6 +12,7 @@ declare global {
       locale?: string;
       bcp47?: string;
       rtl?: boolean;
+      i18n?: Record<string, string>;
     };
   }
 }
@@ -54,6 +55,21 @@ export interface Product {
   variation_ids?: number[];
   /** True when the product accepts variable-price scale labels. */
   variable_price?: boolean;
+  /** Minimum customer age required to buy this item, if age-restricted. */
+  min_age?: number | null;
+  age_restricted?: boolean;
+  low_stock_amount?: number | null;
+}
+
+export interface CreateProductInput {
+  name: string;
+  price: number;
+  sku?: string;
+  gtin?: string;
+  tax_class?: string;
+  manage_stock?: boolean;
+  stock_quantity?: number | null;
+  category_ids?: number[];
 }
 
 export interface Register {
@@ -137,6 +153,87 @@ export interface Bootstrap {
   locale?: string;
   bcp47?: string;
   rtl?: boolean;
+  i18n?: Record<string, string>;
+  cash_rounding?: 'none' | '5c';
+  active_shift?: ShiftRecord | null;
+  default_low_stock?: number;
+}
+
+export interface CreditNotePayload {
+  number: string;
+  order_id: number;
+  refund_id: number;
+  reason: string;
+  total: number;
+  tax_total: number;
+  payments: { method: string; amount: number; label?: string }[];
+  created_at: number;
+}
+
+export interface ExchangeResponse {
+  refund: Order;
+  order: Order;
+  net_due: number;
+  credit_note?: CreditNotePayload;
+}
+
+export interface ShiftMovement {
+  id?: string;
+  type: 'in' | 'out';
+  amount: number;
+  note?: string;
+  client_id?: string;
+  cashier_id?: number;
+  cashier_name?: string;
+  at: number;
+}
+
+export interface ShiftRecord {
+  id: number;
+  register_id: string;
+  outlet_id?: string;
+  status: 'open' | 'closed';
+  opened_by: number;
+  opened_by_name?: string;
+  opened_at: number;
+  opening_float: number;
+  closed_by?: number | null;
+  closed_by_name?: string | null;
+  closed_at?: number | null;
+  counted_cash?: number | null;
+  expected_cash?: number | null;
+  variance?: number | null;
+  variance_note?: string;
+  denominations?: Record<string, number>;
+  blind?: boolean;
+  cash_in?: number;
+  cash_out?: number;
+  cash_sales?: number;
+  cash_refunds?: number;
+  movements?: ShiftMovement[];
+}
+
+export interface StockEntry {
+  stock_quantity: number | null;
+  stock_status: string;
+}
+
+export interface StockDeltaResponse {
+  seq: number;
+  full: boolean;
+  items: Record<string, StockEntry>;
+}
+
+export interface TombstonesResponse {
+  seq: number;
+  ids: number[];
+}
+
+export interface PackCountsResponse {
+  web: number;
+  later: number;
+  newest_web_id?: number;
+  newest_web_number?: string;
 }
 
 export interface Address {
@@ -232,10 +329,20 @@ export interface Order extends OrderSummary {
   taxes: { label: string; amount: number }[];
   prices_include_tax: boolean;
   payments: Payment[];
-  refunds: { id: number; amount: number; reason: string; date: number | null; method: string }[];
+  refunds: {
+    id: number;
+    amount: number;
+    reason: string;
+    date: number | null;
+    method: string;
+    payments?: { method: string; amount: number }[];
+    credit_note?: CreditNotePayload;
+  }[];
+  credit_note?: CreditNotePayload;
   remaining_refund: number;
   /** Still to pay on a sale put on account or synced underpaid. */
   owed: number;
+  tax_exempt?: boolean;
   email: string;
   phone: string;
   billing_address: string[];
@@ -270,11 +377,13 @@ export interface Summary {
     /** Staff only: what the day's sales cost, the profit on them, and what was sold with no cost known. */
     cost?: number;
     profit?: number;
+    margin?: number;
     uncosted?: number;
   };
   by_method: { method: string; label: string; sales: number; refunds: number }[];
   by_product: { key: string; name: string; sku: string; qty: number; refunded: number; sales: number; cost?: number | null; uncosted?: boolean }[];
   by_cashier: { id: number; name: string; orders: number; sales: number }[];
+  by_tax?: { rate_id: number; label: string; rate: number; net: number; tax: number; gross: number }[];
   closes: DrawerClose[];
   cash_moves: CashMove[];
 }
@@ -401,16 +510,26 @@ export const api = {
   login: (username: string, password: string, device: string) =>
     request<{ token: string; user: User }>('auth/login', { body: { username, password, device } }),
   rotate: () => request<{ token: string; created_at?: number; expires_at?: number; user: User }>('auth/rotate', { body: {} }),
+  setPin: (pin: string) => request<{ ok: boolean }>('auth/pin', { body: { pin } }),
+  pinSwitch: (pin: string, registerId?: string, userId?: number) =>
+    request<{ token: string; user: User; created_at?: number; expires_at?: number }>('auth/pin-switch', {
+      body: { pin, ...(registerId ? { register_id: registerId } : {}), ...(userId ? { user_id: userId } : {}) },
+    }),
   logout: () => request('auth/logout', { body: {} }),
   bootstrap: () => request<Bootstrap>('bootstrap'),
-  products: (after: number, modifiedAfter?: number) =>
+  products: (after: number, modifiedAfter?: number, perPage = 500) =>
     request<{ products: Product[]; next_after: number | null }>(
-      `products?per_page=100&after=${after}${modifiedAfter ? `&modified_after=${modifiedAfter}` : ''}`,
+      `products?per_page=${perPage}&after=${after}${modifiedAfter ? `&modified_after=${modifiedAfter}` : ''}`,
       { timeout: 60_000 },
     ),
+  createProduct: (body: CreateProductInput) => request<Product>('products', { body }),
   productIds: () => request<number[]>('products/ids', { timeout: 60_000 }),
+  tombstones: (since: number) => request<TombstonesResponse>(`catalog/tombstones?since=${since}`),
   updateProduct: (id: number, body: unknown) => request<Product>(`products/${id}`, { body }),
-  stock: () => request<{ id: number; stock_quantity: number | null; stock_status: string }[]>('stock'),
+  stock: (since?: number) =>
+    request<StockDeltaResponse | { id: number; stock_quantity: number | null; stock_status: string }[]>(
+      since !== undefined ? `stock?since=${since}` : 'stock',
+    ),
   customers: (search: string) => request<Customer[]>(`customers?search=${encodeURIComponent(search)}`),
   createCustomer: (c: Omit<Customer, 'id'>) => request<Customer>('customers', { body: c }),
   customer: (id: number) => request<CustomerProfile>(`customers/${id}`),
@@ -422,8 +541,22 @@ export const api = {
     request<{ orders: OrderSummary[]; total: number; total_pages: number }>(
       `orders?search=${encodeURIComponent(search)}&page=${page}&source=${source}&status=${status}${customerId ? `&customer_id=${customerId}` : ''}`,
     ),
+  packCounts: () => request<PackCountsResponse>('orders/pack-counts'),
   order: (id: number) => request<Order>(`orders/${id}`),
   refund: (id: number, body: unknown) => request<Order>(`orders/${id}/refund`, { body }),
+  exchange: (
+    id: number,
+    body: {
+      return_items: { item_id: number; qty: number; restock?: boolean }[];
+      new_lines: unknown[];
+      payments?: unknown[];
+      refund_method?: string;
+      reason?: string;
+      register_id?: string;
+      client_id?: string;
+      customer_id?: number;
+    },
+  ) => request<ExchangeResponse>(`orders/${id}/exchange`, { body }),
   pay: (id: number, body: unknown) => request<Order>(`orders/${id}/pay`, { body }),
   setStatus: (id: number, status: string) => request<Order>(`orders/${id}/status`, { body: { status } }),
   addNote: (id: number, body: { note: string; customer: boolean; request_id: string }) => request<Order>(`orders/${id}/note`, { body }),
@@ -432,4 +565,12 @@ export const api = {
     request<Summary>(`reports/summary?date=${date}&register_id=${encodeURIComponent(registerId)}`),
   closeDrawer: (body: { date: string; register_id: string; float: number; counted: number; request_id: string }) => request<DrawerClose>('reports/close', { body }),
   moveCash: (body: { date: string; register_id: string; amount: number; reason: string; request_id: string }) => request<CashMove>('reports/cash', { body }),
+  currentShift: (registerId: string) => request<{ shift: ShiftRecord | null }>(`shifts/current?register_id=${encodeURIComponent(registerId)}`),
+  openShift: (body: { register_id: string; opening_float: number }) => request<{ shift: ShiftRecord }>('shifts/open', { body }),
+  shiftCashMove: (id: number, body: { type: 'in' | 'out'; amount: number; note?: string; client_id?: string }) =>
+    request<{ shift: ShiftRecord; movement: ShiftMovement }>(`shifts/${id}/cash-move`, { body }),
+  closeShift: (id: number, body: { counted_cash: number; variance_note?: string; denominations?: Record<string, number>; blind?: boolean }) =>
+    request<{ shift: ShiftRecord }>(`shifts/${id}/close`, { body }),
+  shifts: (registerId?: string, limit = 20) =>
+    request<{ shifts: ShiftRecord[] }>(`shifts?limit=${limit}${registerId ? `&register_id=${encodeURIComponent(registerId)}` : ''}`),
 };

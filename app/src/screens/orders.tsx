@@ -1,26 +1,51 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, type Order, type OrderSummary, type Payment, type ShipTo } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { api, type CreditNotePayload, type Order, type OrderSummary, type Payment, type Product, type ShipTo } from '../api';
 import { uid, type Cart, type CartLine } from '../cart';
 import { db, type QueuedOrder } from '../db';
 import { kick, printer } from '../escpos';
+import { normalizeSearch, t, tn } from '../i18n';
 import { decimals, money, parseAmount, round } from '../money';
-import { boot, cart, failedCount, notify, online, openToPack, products, queue, register, screen } from '../state';
+import { boot, cart, failedCount, normSearch, notify, online, openToPack, products, queue, register, screen } from '../state';
 import { shopDate, shopDateTime, shopDay, shopTime } from '../time';
 import { discardQueued, exportQueueJson, flushQueue, pollStock, pollToPack, retryQueued, shopNow, storagePersisted } from '../sync';
 import { refundTotal } from '../totals';
 import { confirmAction, downloadFile, Modal, requestIds, Spinner, Stepper, StorageWarningBanner } from '../ui';
-import { EmailReceipt, giftFromOrder, printOrThermal, receiptFromOrder } from './receipt';
+import { creditNoteReceipt, CreditNoteModal, EmailReceipt, giftFromOrder, printOrThermal, receiptFromOrder } from './receipt';
 
 /** A moment in the shop's clock, said the way a counter reads it: just now, minutes ago, the time today. */
 const when = (ts: number | null) => {
   if (!ts) return '';
   const now = Date.now() / 1000;
   const diff = now - ts;
-  if (diff < 45) return 'just now';
-  if (diff < 45 * 60) return `${Math.max(1, Math.round(diff / 60))} min ago`;
+  if (diff < 45) return t('just now');
+  if (diff < 45 * 60) {
+    const mins = Math.max(1, Math.round(diff / 60));
+    return t('{n} min ago', { n: mins });
+  }
   if (shopDate(ts) === shopDate(now)) return shopTime(ts);
   return shopDateTime(ts);
 };
+
+interface RefundSplitDraft {
+  id: string;
+  method: string;
+  amount: string;
+}
+
+function buildProratedRefundSplits(payments: Payment[], methods: [string, string][], target: number): RefundSplitDraft[] {
+  const valid = payments.filter((p) => p.amount > 0 && methods.some(([k]) => k === p.method));
+  if (valid.length <= 1 || target <= 0) {
+    const first = valid[0]?.method ?? methods[0]?.[0] ?? '';
+    return [{ id: uid(), method: first, amount: target > 0 ? String(target) : '' }];
+  }
+  const paidSum = valid.reduce((s, p) => s + p.amount, 0) || 1;
+  let remaining = target;
+  return valid.map((p, idx) => {
+    const share = idx === valid.length - 1 ? round(remaining) : round((p.amount / paidSum) * target);
+    remaining = round(remaining - share);
+    return { id: uid(), method: p.method, amount: share > 0 ? String(share) : '' };
+  });
+}
 
 /**
  * The same id for a retry of the same request, so a lost response doesn't apply it twice, and a new one
@@ -36,6 +61,8 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
   const [amount, setAmount] = useState('');
   const [restock, setRestock] = useState(true);
   const [method, setMethod] = useState(original);
+  const [splitMode, setSplitMode] = useState(false);
+  const [splits, setSplits] = useState<RefundSplitDraft[]>([]);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -49,8 +76,21 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
   // Goods not paid for yet come off what is owed before any money goes back.
   const offOwed = Math.min(total, order.owed);
   const back = round(total - offOwed);
+  const payoutTarget = back > 0 ? back : total;
   const tol = 10 ** -(decimals() + 1);
-  const ready = byAmount ? total > 0 && total <= order.remaining_refund + tol : picked;
+  const parsedSplits = splits.map((s) => ({ method: s.method, amount: round(parseAmount(s.amount)) }));
+  const splitSum = round(parsedSplits.reduce((acc, s) => acc + (Number.isNaN(s.amount) ? 0 : s.amount), 0));
+  const splitValid =
+    !splitMode ||
+    (parsedSplits.length > 0 &&
+      parsedSplits.every((s) => s.method && !Number.isNaN(s.amount) && s.amount > 0) &&
+      Math.abs(splitSum - payoutTarget) <= tol);
+  const ready = (byAmount ? total > 0 && total <= order.remaining_refund + tol : picked) && (!(back > 0 || !order.owed) || splitValid);
+
+  const toggleSplit = (enable: boolean) => {
+    setSplitMode(enable);
+    if (enable) setSplits(buildProratedRefundSplits(order.payments, methods, payoutTarget > 0 ? payoutTarget : 0));
+  };
 
   const submit = async (e: Event) => {
     e.preventDefault();
@@ -58,21 +98,23 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
     setBusy(true);
     setError('');
     try {
+      const paymentPayload = splitMode && (back > 0 || !order.owed) ? { payments: parsedSplits } : { method };
       const body = byAmount
-        ? { amount: total, method, reason, register_id: register.value?.id }
+        ? { amount: total, ...paymentPayload, reason, register_id: register.value?.id }
         : {
             lines: Object.entries(qty)
               .filter(([, q]) => q > 0)
               .map(([id, q]) => ({ item_id: Number(id), qty: q })),
             restock,
-            method,
+            ...paymentPayload,
             reason,
             register_id: register.value?.id,
           };
       const id = requests.id(body);
       const refunded = await api.refund(order.id, { ...body, request_id: id });
       requests.answered(id);
-      if (printer.connected.value && method === 'cash' && (back > 0 || !order.owed)) void kick();
+      const hasCash = splitMode ? parsedSplits.some((s) => s.method === 'cash' && s.amount > 0) : method === 'cash';
+      if (printer.connected.value && hasCash && (back > 0 || !order.owed)) void kick();
       // Goods back on the shelf can be sold again straight away.
       if (!byAmount && restock) void pollStock().catch(() => {});
       onDone(refunded);
@@ -85,29 +127,29 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
 
   return (
     <Modal
-      title={`Refund order #${order.number}`}
+      title={t('Refund order #{number}', { number: order.number })}
       onClose={onClose}
       wide
       footer={
         <button class="danger" type="submit" form={`refund-${order.id}`} disabled={busy || !ready}>
-          {busy ? <Spinner /> : `Refund ${money(total || 0)}`}
+          {busy ? <Spinner /> : t('Refund {amount}', { amount: money(total || 0) })}
         </button>
       }
     >
       <div class="toggle">
         <button type="button" class={byAmount ? '' : 'active'} aria-pressed={!byAmount} onClick={() => setByAmount(false)}>
-          Items
+          {t('Items')}
         </button>
         <button type="button" class={byAmount ? 'active' : ''} aria-pressed={byAmount} onClick={() => setByAmount(true)}>
-          Amount
+          {t('Amount')}
         </button>
       </div>
       <form id={`refund-${order.id}`} onSubmit={submit}>
         {byAmount ? (
           <label class="form">
-            Amount (up to {money(order.remaining_refund)})
+            {t('Amount (up to {amount})', { amount: money(order.remaining_refund) })}
             <input inputMode="decimal" value={amount} onInput={(e) => setAmount(e.currentTarget.value)} autofocus />
-            {amount.trim() && Number.isNaN(parseAmount(amount)) && <span class="error" role="alert">That is not a number.</span>}
+            {amount.trim() && Number.isNaN(parseAmount(amount)) && <span class="error" role="alert">{t('That is not a number.')}</span>}
           </label>
         ) : (
           <>
@@ -122,7 +164,7 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
                     setQty(all);
                   }}
                 >
-                  All items
+                  {t('All items')}
                 </button>
               </div>
             )}
@@ -131,14 +173,14 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
                 {refundable.map(({ item, left }) => (
                   <tr key={item.id}>
                     <td>{item.name}</td>
-                    <td class="muted">{left} refundable</td>
+                    <td class="muted">{t('{n} refundable', { n: left })}</td>
                     <td>
                       <Stepper
                         value={qty[item.id] ?? 0}
                         onChange={(n) => setQty({ ...qty, [item.id]: n })}
                         max={left}
-                        less={`Fewer ${item.name}`}
-                        more={`More ${item.name}`}
+                        less={t('Fewer {name}', { name: item.name })}
+                        more={t('More {name}', { name: item.name })}
                       >
                         <span>{qty[item.id] ?? 0}</span>
                       </Stepper>
@@ -147,27 +189,77 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
                 ))}
               </tbody>
             </table>
-            {refundable.length === 0 && <p class="muted">Every item has been refunded. Use Amount for anything else.</p>}
+            {refundable.length === 0 && <p class="muted">{t('Every item has been refunded. Use Amount for anything else.')}</p>}
             <label class="check">
-              <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.currentTarget.checked)} /> Put items back in stock
+              <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.currentTarget.checked)} /> {t('Put items back in stock')}
             </label>
           </>
         )}
         <div class="form">
+          {order.payments.length > 0 && (
+            <p class="muted small">
+              {t('Paid with')}: {order.payments.map((p) => `${p.label ?? p.method} ${money(p.amount)}`).join(', ')}
+            </p>
+          )}
           {(back > 0 || !order.owed) && (
-            <label>
-              Refund with
-              <select value={method} onChange={(e) => setMethod(e.currentTarget.value)}>
-                {methods.map(([k, l]) => (
-                  <option key={k} value={k}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label class="check">
+                <input type="checkbox" checked={splitMode} onChange={(e) => toggleSplit(e.currentTarget.checked)} /> {t('Split refund across methods')}
+              </label>
+              {!splitMode ? (
+                <label>
+                  {t('Refund with')}
+                  <select value={method} onChange={(e) => setMethod(e.currentTarget.value)}>
+                    {methods.map(([k, l]) => (
+                      <option key={k} value={k}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div class="refund-splits">
+                  {splits.map((s) => (
+                    <div class="row-actions" key={s.id}>
+                      <select
+                        value={s.method}
+                        onChange={(e) => setSplits(splits.map((x) => (x.id === s.id ? { ...x, method: e.currentTarget.value } : x)))}
+                        aria-label={t('Refund method')}
+                      >
+                        {methods.map(([k, l]) => (
+                          <option key={k} value={k}>
+                            {l}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        inputMode="decimal"
+                        value={s.amount}
+                        onInput={(e) => setSplits(splits.map((x) => (x.id === s.id ? { ...x, amount: e.currentTarget.value } : x)))}
+                        placeholder={money(0)}
+                        aria-label={t('Split refund amount')}
+                      />
+                      {splits.length > 1 && (
+                        <button type="button" onClick={() => setSplits(splits.filter((x) => x.id !== s.id))}>
+                          {t('Remove')}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div class="row-actions">
+                    <button type="button" onClick={() => setSplits([...splits, { id: uid(), method: methods[0]?.[0] ?? '', amount: '' }])}>
+                      {t('+ Add method')}
+                    </button>
+                    <span class="muted small">
+                      {t('{entered} of {target}', { entered: money(splitSum), target: money(payoutTarget) })}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </>
           )}
           <label>
-            Reason
+            {t('Reason')}
             <input value={reason} onInput={(e) => setReason(e.currentTarget.value)} />
           </label>
         </div>
@@ -176,11 +268,225 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
             {money(offOwed)} comes off what is still owed{back > 0 ? `. Pay ${money(back)} back through the method chosen.` : '. No money goes back.'}
           </p>
         ) : (
-          <p class="muted small">This records the refund in WooCommerce. Pay the money back through the method chosen.</p>
+          <p class="muted small">{t('This records the refund in WooCommerce. Pay the money back through the method chosen.')}</p>
         )}
         {!byAmount && lineTotal > order.remaining_refund + tol && (
-          <p class="warn small">Only {money(order.remaining_refund)} can be paid out; an amount refund already took the rest.</p>
+          <p class="warn small">{t('Only {amount} can be paid out; an amount refund already took the rest.', { amount: money(order.remaining_refund) })}</p>
         )}
+        {error && <p class="error" role="alert">{error}</p>}
+      </form>
+    </Modal>
+  );
+}
+
+function ExchangeModal({
+  order,
+  onDone,
+  onClose,
+}: {
+  order: Order;
+  onDone: (nextOrder: Order, creditNote?: CreditNotePayload, refundOrder?: Order) => void;
+  onClose: () => void;
+}) {
+  const methods = Object.entries(boot.value?.payment_methods ?? {});
+  const [returnQty, setReturnQty] = useState<Record<number, number>>({});
+  const [restock, setRestock] = useState(true);
+  const [search, setSearch] = useState('');
+  const [newItems, setNewItems] = useState<{ product: Product; qty: number }[]>([]);
+  const [method, setMethod] = useState(methods[0]?.[0] ?? 'cash');
+  const [reference, setReference] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const requests = requestIds(`exchange ${order.id}`);
+
+  const refundable = order.items.map((i) => ({ item: i, left: i.qty - i.qty_refunded })).filter((x) => x.left > 0);
+  const matches = useMemo(() => {
+    const q = normalizeSearch(search.trim());
+    if (!q) return [];
+    const results: Product[] = [];
+    for (const p of products.value.values()) {
+      if (p.type === 'variable' || p.price === null) continue;
+      const key = normSearch.value.get(p.id) ?? normalizeSearch(`${p.name} ${p.sku}`);
+      if (key.includes(q)) {
+        results.push(p);
+        if (results.length >= 12) break;
+      }
+    }
+    return results;
+  }, [search, products.value]);
+
+  const returnTotal = Math.min(refundTotal(order.items, returnQty, decimals()), order.remaining_refund);
+  const newTotal = round(newItems.reduce((sum, x) => sum + (x.product.price ?? 0) * x.qty, 0));
+  const netDue = round(newTotal - returnTotal);
+  const tol = 10 ** -(decimals() + 1);
+  const hasReturns = Object.values(returnQty).some((q) => q > 0);
+  const hasNew = newItems.some((x) => x.qty > 0);
+  const ready = hasReturns && hasNew;
+
+  const addProduct = (product: Product) => {
+    const idx = newItems.findIndex((x) => x.product.id === product.id);
+    if (idx >= 0) {
+      setNewItems(newItems.map((x, i) => (i === idx ? { ...x, qty: x.qty + 1 } : x)));
+    } else {
+      setNewItems([...newItems, { product, qty: 1 }]);
+    }
+    setSearch('');
+  };
+
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (busy || !ready) return;
+    setBusy(true);
+    setError('');
+    try {
+      const return_items = Object.entries(returnQty)
+        .filter(([, q]) => q > 0)
+        .map(([id, q]) => ({ item_id: Number(id), qty: q, restock }));
+      const new_lines = newItems
+        .filter((x) => x.qty > 0)
+        .map((x) => ({
+          product_id: x.product.id,
+          name: x.product.name,
+          qty: x.qty,
+          price: x.product.price,
+          taxable: x.product.tax_status === 'taxable',
+          tax_class: x.product.tax_class,
+        }));
+      const body = {
+        return_items,
+        new_lines,
+        ...(netDue > tol ? { payments: [{ method, amount: netDue, ...(reference.trim() ? { reference: reference.trim() } : {}) }] } : {}),
+        ...(netDue < -tol ? { refund_method: method } : {}),
+        ...(reason.trim() ? { reason: reason.trim() } : {}),
+        register_id: register.value?.id,
+      };
+      const reqId = requests.id(body);
+      const res = await api.exchange(order.id, { ...body, client_id: reqId });
+      requests.answered(reqId);
+      if (printer.connected.value && method === 'cash' && Math.abs(netDue) > tol) void kick();
+      void pollStock().catch(() => {});
+      onDone(res.order, res.credit_note, res.refund);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={t('Exchange items on #{number}', { number: order.number })}
+      onClose={onClose}
+      wide
+      footer={
+        <button class="primary" type="submit" form={`exchange-${order.id}`} disabled={busy || !ready}>
+          {busy ? <Spinner /> : netDue > tol ? t('Collect {amount}', { amount: money(netDue) }) : netDue < -tol ? t('Refund {amount}', { amount: money(-netDue) }) : t('Complete exchange')}
+        </button>
+      }
+    >
+      <form id={`exchange-${order.id}`} class="form" onSubmit={submit}>
+        <h3>{t('Returning')}</h3>
+        <table class="refund-lines">
+          <tbody>
+            {refundable.map(({ item, left }) => (
+              <tr key={item.id}>
+                <td>{item.name}</td>
+                <td class="muted">{t('{n} refundable', { n: left })}</td>
+                <td>
+                  <Stepper
+                    value={returnQty[item.id] ?? 0}
+                    onChange={(n) => setReturnQty({ ...returnQty, [item.id]: n })}
+                    max={left}
+                    less={t('Fewer {name}', { name: item.name })}
+                    more={t('More {name}', { name: item.name })}
+                  >
+                    <span>{returnQty[item.id] ?? 0}</span>
+                  </Stepper>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <label class="check">
+          <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.currentTarget.checked)} /> {t('Put items back in stock')}
+        </label>
+        <h3>{t('Replacement items')}</h3>
+        <input type="search" value={search} onInput={(e) => setSearch(e.currentTarget.value)} placeholder={t('Search replacement product')} aria-label={t('Search replacement product')} />
+        {matches.length > 0 && (
+          <ul class="order-list">
+            {matches.map((p) => (
+              <li key={p.id}>
+                <button type="button" class="row-button grow" onClick={() => addProduct(p)}>
+                  <span>{p.name}</span>
+                  <span class="muted">{p.sku}</span>
+                  <strong class="num">{money(p.price ?? 0)}</strong>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {newItems.length > 0 && (
+          <table class="refund-lines">
+            <tbody>
+              {newItems.map(({ product, qty: q }) => (
+                <tr key={product.id}>
+                  <td>{product.name}</td>
+                  <td class="num">{money((product.price ?? 0) * q)}</td>
+                  <td>
+                    <Stepper
+                      value={q}
+                      onChange={(n) =>
+                        setNewItems(n <= 0 ? newItems.filter((x) => x.product.id !== product.id) : newItems.map((x) => (x.product.id === product.id ? { ...x, qty: n } : x)))
+                      }
+                      max={999}
+                      less={t('Fewer {name}', { name: product.name })}
+                      more={t('More {name}', { name: product.name })}
+                    >
+                      <span>{q}</span>
+                    </Stepper>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <div class="row">
+          <span>{t('Returned credit')}</span>
+          <strong>{money(returnTotal)}</strong>
+        </div>
+        <div class="row">
+          <span>{t('Replacement total')}</span>
+          <strong>{money(newTotal)}</strong>
+        </div>
+        <div class="row">
+          <span>{netDue >= 0 ? t('Balance due') : t('Balance to refund')}</span>
+          <strong>{money(Math.abs(netDue))}</strong>
+        </div>
+        {Math.abs(netDue) > tol && (
+          <>
+            <label>
+              {netDue > 0 ? t('Pay balance with') : t('Refund balance with')}
+              <select value={method} onChange={(e) => setMethod(e.currentTarget.value)}>
+                {methods.map(([k, l]) => (
+                  <option key={k} value={k}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {netDue > 0 && method !== 'cash' && (
+              <label>
+                {t('Payment reference')}
+                <input value={reference} onInput={(e) => setReference(e.currentTarget.value)} />
+              </label>
+            )}
+          </>
+        )}
+        <label>
+          {t('Reason')}
+          <input value={reason} onInput={(e) => setReason(e.currentTarget.value)} />
+        </label>
         {error && <p class="error" role="alert">{error}</p>}
       </form>
     </Modal>
@@ -214,14 +520,14 @@ function TakePayment({ order, onDone, onClose }: { order: Order; onDone: (o: Ord
   };
 
   return (
-    <Modal title={`Take payment on #${order.number}`} onClose={onClose}>
+    <Modal title={t('Take payment on #{number}', { number: order.number })} onClose={onClose}>
       <form class="form" onSubmit={submit}>
         <label>
-          Amount (owed {money(order.owed)})
+          {t('Amount (owed {amount})', { amount: money(order.owed) })}
           <input inputMode="decimal" value={amount} onInput={(e) => setAmount(e.currentTarget.value)} onFocus={(e) => e.currentTarget.select()} autofocus />
         </label>
         <label>
-          Paid with
+          {t('Paid with')}
           <select value={method} onChange={(e) => setMethod(e.currentTarget.value)}>
             {methods.map(([k, l]) => (
               <option key={k} value={k}>
@@ -232,7 +538,7 @@ function TakePayment({ order, onDone, onClose }: { order: Order; onDone: (o: Ord
         </label>
         {error && <p class="error" role="alert">{error}</p>}
         <button class="primary" disabled={busy || !(value > 0 && value <= order.owed + 10 ** -(decimals() + 1))}>
-          {busy ? <Spinner /> : `Take ${money(value || 0)}`}
+          {busy ? <Spinner /> : t('Take {amount}', { amount: money(value || 0) })}
         </button>
       </form>
     </Modal>
@@ -266,13 +572,13 @@ function Fulfilment({ order, onChange }: { order: Order; onChange: (o: Order) =>
     <div class="fulfilment">
       {order.fulfil === 'collect' && (
         <p>
-          <strong>To collect</strong>
+          <strong>{t('To collect')}</strong>
         </p>
       )}
       {order.shipping_address.length > 0 && (
         <p>
           <strong>
-            {order.pos ? 'Deliver to' : 'Ship to'}
+            {order.pos ? t('Deliver to') : t('Ship to')}
             {order.shipping_method && ` · ${order.shipping_method}`}
           </strong>
           {'\n' + order.shipping_address.join('\n')}
@@ -285,24 +591,24 @@ function Fulfilment({ order, onChange }: { order: Order; onChange: (o: Order) =>
       )}
       {(order.billing_address.length > 0 || contact.length > 0) && (
         <p>
-          <strong>Customer</strong>
+          <strong>{t('Customer')}</strong>
           {'\n' + [...order.billing_address, ...contact].join('\n')}
         </p>
       )}
       {(order.pos || boot.value?.user.can_manage_orders) && options.some(([k]) => k === order.status) && (
         <div class="search-bar">
           <label>
-            Status
+            {t('Status')}
             <select value={status} disabled={busy} onChange={(e) => setStatus(e.currentTarget.value)}>
               {options.map(([k, l]) => (
                 <option key={k} value={k}>
-                  {l}
+                  {t(l)}
                 </option>
               ))}
             </select>
           </label>
           <button disabled={busy || status === order.status} onClick={() => void move(status)}>
-            {busy ? <Spinner /> : 'Set status'}
+            {busy ? <Spinner /> : t('Set status')}
           </button>
         </div>
       )}
@@ -336,16 +642,16 @@ function AddNote({ order, onDone, onClose }: { order: Order; onDone: (o: Order) 
   };
 
   return (
-    <Modal title={`Note on #${order.number}`} onClose={onClose}>
+    <Modal title={t('Note on #{number}', { number: order.number })} onClose={onClose}>
       <form class="form" onSubmit={submit}>
-        <textarea rows={4} maxLength={1000} value={note} onInput={(e) => setNote(e.currentTarget.value)} autofocus aria-label="Note" />
+        <textarea rows={4} maxLength={1000} value={note} onInput={(e) => setNote(e.currentTarget.value)} autofocus aria-label={t('Note')} />
         <label class="check">
-          <input type="checkbox" checked={toCustomer} disabled={!order.email} onChange={(e) => setToCustomer(e.currentTarget.checked)} /> Send to the customer
+          <input type="checkbox" checked={toCustomer} disabled={!order.email} onChange={(e) => setToCustomer(e.currentTarget.checked)} /> {t('Send to the customer')}
         </label>
-        {toCustomer && <p class="muted small">Emailed to {order.email} if the shop sends customer emails from the till.</p>}
+        {toCustomer && <p class="muted small">{t('Emailed to {email} if the shop sends customer emails from the till.', { email: order.email })}</p>}
         {error && <p class="error" role="alert">{error}</p>}
         <button class="primary" disabled={busy || !note.trim()}>
-          {busy ? <Spinner /> : 'Add note'}
+          {busy ? <Spinner /> : t('Add note')}
         </button>
       </form>
     </Modal>
@@ -355,30 +661,36 @@ function AddNote({ order, onDone, onClose }: { order: Order; onDone: (o: Order) 
 export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }) {
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState('');
-  const [dialog, setDialog] = useState<'refund' | 'email' | 'pay' | 'note' | null>(null);
+  const [dialog, setDialog] = useState<'refund' | 'exchange' | 'email' | 'pay' | 'note' | null>(null);
+  const [creditView, setCreditView] = useState<{ order: Order; creditNote: CreditNotePayload } | null>(null);
   useEffect(() => {
     api.order(id).then(setOrder, (e) => setError(e.message));
   }, [id]);
 
   return (
     <Modal
-      title={order ? `Order #${order.number}` : 'Order'}
+      title={order ? t('Order #{number}', { number: order.number }) : t('Order')}
       onClose={onClose}
       wide
       footer={
         order && (
           <>
-            <button onClick={() => void printOrThermal(receiptFromOrder(order))}>Reprint</button>
-            {order.items.some((i) => i.qty > i.qty_refunded) && <button onClick={() => void printOrThermal(giftFromOrder(order))}>Gift receipt</button>}
-            <button onClick={() => setDialog('email')}>Email</button>
+            <button onClick={() => void printOrThermal(receiptFromOrder(order))}>{t('Reprint')}</button>
+            {order.items.some((i) => i.qty > i.qty_refunded) && <button onClick={() => void printOrThermal(giftFromOrder(order))}>{t('Gift receipt')}</button>}
+            <button onClick={() => setDialog('email')}>{t('Email')}</button>
             {order.owed > 0 && (
               <button class="primary" onClick={() => setDialog('pay')}>
-                Take payment
+                {t('Take payment')}
+              </button>
+            )}
+            {boot.value?.user.can_refund && order.items.some((i) => i.qty > i.qty_refunded) && (
+              <button onClick={() => setDialog('exchange')}>
+                {t('Exchange')}
               </button>
             )}
             {boot.value?.user.can_refund && (order.remaining_refund > 0 || order.items.some((i) => i.qty > i.qty_refunded)) && (
               <button class="danger" onClick={() => setDialog('refund')}>
-                Refund
+                {t('Refund')}
               </button>
             )}
           </>
@@ -393,6 +705,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
             {when(order.date)} · {order.status}
             {order.register && ` · ${order.register.name}`}
             {order.customer && ` · ${order.customer}`}
+            {order.tax_exempt && ` · ${t('Tax exempt')}`}
           </p>
           {(!order.pos || order.fulfil) && <Fulfilment key={order.status} order={order} onChange={setOrder} />}
           <table>
@@ -401,7 +714,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
                 <tr key={i.id}>
                   <td>
                     {i.qty} × {i.name}
-                    {i.qty_refunded > 0 && <span class="badge out">{i.qty_refunded} refunded</span>}
+                    {i.qty_refunded > 0 && <span class="badge out">{t('{n} refunded', { n: i.qty_refunded })}</span>}
                     {i.meta.length > 0 && <small>{i.meta.map((m) => `${m.key}: ${m.value}`).join(', ')}</small>}
                   </td>
                   <td class="num">{money(order.prices_include_tax ? i.subtotal + i.subtotal_tax : i.subtotal)}</td>
@@ -411,23 +724,23 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
             <tfoot>
               {order.discount_total > 0 && (
                 <tr>
-                  <td>Discount {order.coupons.map((c) => c.code).join(', ')}</td>
+                  <td>{t('Discount')} {order.coupons.map((c) => c.code).join(', ')}</td>
                   <td class="num">−{money(order.prices_include_tax ? order.discount_total + order.discount_tax : order.discount_total)}</td>
                 </tr>
               )}
-              {order.taxes.map((t) => (
-                <tr key={t.label} class="muted">
-                  <td>{order.prices_include_tax ? `Includes ${t.label}` : t.label}</td>
-                  <td class="num">{money(t.amount)}</td>
+              {order.taxes.map((tax) => (
+                <tr key={tax.label} class="muted">
+                  <td>{order.prices_include_tax ? t('Includes {label}', { label: tax.label }) : tax.label}</td>
+                  <td class="num">{money(tax.amount)}</td>
                 </tr>
               ))}
               <tr class="grand">
-                <td>Total</td>
+                <td>{t('Total')}</td>
                 <td class="num">{money(order.total)}</td>
               </tr>
               {order.owed > 0 && (
                 <tr class="warn">
-                  <td>Still owed</td>
+                  <td>{t('Still owed')}</td>
                   <td class="num">{money(order.owed)}</td>
                 </tr>
               )}
@@ -435,7 +748,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
                 <tr key={i}>
                   <td>
                     {p.label ?? p.method}
-                    {p.change ? ` (tendered ${money(p.tendered ?? 0)}, change ${money(p.change)})` : ''}
+                    {p.change ? ` (${t('tendered {tendered}, change {change}', { tendered: money(p.tendered ?? 0), change: money(p.change) })})` : ''}
                   </td>
                   <td class="num">{money(p.amount)}</td>
                 </tr>
@@ -443,17 +756,25 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
               {order.refunds.map((r) => (
                 <tr key={r.id} class="refund">
                   <td>
-                    Refund {when(r.date)}
+                    {t('Refund')} {when(r.date)}
                     {r.reason && ` · ${r.reason}`}
+                    {r.credit_note && (
+                      <>
+                        {' '}
+                        <button type="button" class="link" onClick={() => setCreditView({ order, creditNote: r.credit_note! })}>
+                          {t('Credit note #{number}', { number: r.credit_note.number })}
+                        </button>
+                      </>
+                    )}
                   </td>
                   <td class="num">−{money(r.amount)}</td>
                 </tr>
               ))}
             </tfoot>
           </table>
-          {order.note && <p>Note: {order.note}</p>}
+          {order.note && <p>{t('Note')}: {order.note}</p>}
           <details class="notes">
-            <summary>Notes ({order.notes.length})</summary>
+            <summary>{t('Notes ({n})', { n: order.notes.length })}</summary>
             <ul>
               {order.notes.map((n) => (
                 <li key={n.id}>
@@ -461,12 +782,12 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
                   <small>
                     {when(n.date)}
                     {n.by && ` · ${n.by}`}
-                    {n.customer && ' · to the customer'}
+                    {n.customer && ` · ${t('to the customer')}`}
                   </small>
                 </li>
               ))}
             </ul>
-            <button onClick={() => setDialog('note')}>Add note</button>
+            <button onClick={() => setDialog('note')}>{t('Add note')}</button>
           </details>
         </div>
       )}
@@ -477,6 +798,20 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
           onDone={(o) => {
             setOrder(o);
             setDialog(null);
+            const cn = o.credit_note ?? o.refunds[o.refunds.length - 1]?.credit_note;
+            if (cn) setCreditView({ order: o, creditNote: cn });
+          }}
+        />
+      )}
+      {order && dialog === 'exchange' && (
+        <ExchangeModal
+          order={order}
+          onClose={() => setDialog(null)}
+          onDone={(nextOrder, cn, refundOrder) => {
+            setOrder(nextOrder);
+            setDialog(null);
+            notify(t('Exchange completed as order #{number}.', { number: nextOrder.number }));
+            if (cn) setCreditView({ order: refundOrder ?? order, creditNote: cn });
           }}
         />
       )}
@@ -501,6 +836,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
         />
       )}
       {order && dialog === 'email' && <EmailReceipt orderId={order.id} initial={order.email} onClose={() => setDialog(null)} />}
+      {creditView && <CreditNoteModal order={creditView.order} creditNote={creditView.creditNote} onClose={() => setCreditView(null)} />}
     </Modal>
   );
 }
@@ -586,7 +922,7 @@ async function editQueuedInCart(q: QueuedOrder) {
 }
 
 function Queued() {
-  if (!queue.value.length) return <p class="muted">Every sale has been saved to the shop.</p>;
+  if (!queue.value.length) return <p class="muted">{t('Every sale has been saved to the shop.')}</p>;
   return (
     <>
       <StorageWarningBanner show={storagePersisted.value === false} />
@@ -595,7 +931,7 @@ function Queued() {
           type="button"
           onClick={() => void exportQueueJson().then((json) => downloadFile(`shoptill-unsynced-queue-${shopDay(shopNow())}.json`, [json], 'application/json'))}
         >
-          Export unsynced queue (JSON)
+          {t('Export unsynced queue (JSON)')}
         </button>
       </div>
       <ul class="order-list">
@@ -605,36 +941,36 @@ function Queued() {
             <li key={q.client_id} class={stopped ? 'failed' : q.status}>
               <div class="grow">
                 <strong>{money(q.receipt.total)}</strong> <span class="muted">{shopDateTime(q.created_at / 1000)}</span>
-                {q.dead_letter && <span class="badge out">Sync stopped ({q.attempts} tries)</span>}
+                {q.dead_letter && <span class="badge out">{t('Sync stopped ({n} tries)', { n: q.attempts })}</span>}
                 <div class="small">{q.receipt.lines.map((l) => `${l.qty} × ${l.name}`).join(', ')}</div>
                 <div class="small">
                   {stopped ? (
                     <span class="error" role="alert">
-                      {q.error || 'Sync failed.'}
+                      {q.error || t('Sync failed.')}
                     </span>
                   ) : q.error ? (
-                    `Waiting to sync (${q.error})`
+                    t('Waiting to sync ({error})', { error: q.error })
                   ) : (
-                    'Waiting to sync'
+                    t('Waiting to sync')
                   )}
-                  {q.email_to && <span class="muted">. Receipt goes to {q.email_to}.</span>}
+                  {q.email_to && <span class="muted">. {t('Receipt goes to {email}.', { email: q.email_to })}</span>}
                 </div>
               </div>
-              <button onClick={() => void printOrThermal({ ...q.receipt, copy: true })}>Reprint</button>
-              <button onClick={() => void printOrThermal({ ...q.receipt, gift: true })}>Gift receipt</button>
+              <button onClick={() => void printOrThermal({ ...q.receipt, copy: true })}>{t('Reprint')}</button>
+              <button onClick={() => void printOrThermal({ ...q.receipt, gift: true })}>{t('Gift receipt')}</button>
               {stopped && (
                 <>
-                  <button onClick={() => void editQueuedInCart(q)}>Edit in cart</button>
-                  <button onClick={() => void retryQueued(q.client_id)}>Retry</button>
+                  <button onClick={() => void editQueuedInCart(q)}>{t('Edit in cart')}</button>
+                  <button onClick={() => void retryQueued(q.client_id)}>{t('Retry')}</button>
                   <button
                     class="danger"
                     onClick={async () => {
-                      if (await confirmAction('Discard this sale? It will not reach WooCommerce.', { title: 'Discard failed sale', confirmLabel: 'Discard', danger: true })) {
+                      if (await confirmAction(t('Discard this sale? It will not reach WooCommerce.'), { title: t('Discard failed sale'), confirmLabel: t('Discard'), danger: true })) {
                         void discardQueued(q.client_id);
                       }
                     }}
                   >
-                    Discard
+                    {t('Discard')}
                   </button>
                 </>
               )}
@@ -690,41 +1026,41 @@ export function Orders() {
     <main class="orders">
       <div class="tabs">
         <button class={tab === 'shop' ? 'active' : ''} aria-pressed={tab === 'shop'} onClick={() => setTab('shop')}>
-          Orders
+          {t('Orders')}
         </button>
         <button class={tab === 'queue' ? 'active' : ''} aria-pressed={tab === 'queue'} onClick={() => setTab('queue')}>
-          Not yet synced {queue.value.length > 0 && <span class={failedCount.value ? 'badge out' : 'badge'}>{queue.value.length}</span>}
+          {t('Not yet synced')} {queue.value.length > 0 && <span class={failedCount.value ? 'badge out' : 'badge'}>{queue.value.length}</span>}
         </button>
-        {tab === 'queue' && queue.value.length > 0 && <button onClick={() => void flushQueue()}>Sync now</button>}
+        {tab === 'queue' && queue.value.length > 0 && <button onClick={() => void flushQueue()}>{t('Sync now')}</button>}
       </div>
       {tab === 'queue' ? (
         <Queued />
       ) : !online.value ? (
-        <p class="muted">Order history needs a connection. Sales taken offline are under "Not yet synced".</p>
+        <p class="muted">{t('Order history needs a connection. Sales taken offline are under "Not yet synced".')}</p>
       ) : (
         <>
           <div class="search-bar">
             <input
               type="search"
-              placeholder="Order number, name or email"
+              placeholder={t('Order number, name or email')}
               value={search}
               onInput={(e) => {
                 setSearch(e.currentTarget.value);
                 setPage(1);
               }}
-              aria-label="Search orders"
+              aria-label={t('Search orders')}
             />
-            <select value={source} onChange={(e) => (setSource(e.currentTarget.value as typeof source), setPage(1))} aria-label="Source">
-              <option value="pos">Till sales</option>
-              <option value="later">Collect or deliver</option>
-              <option value="web">Web orders</option>
-              <option value="all">All orders</option>
+            <select value={source} onChange={(e) => (setSource(e.currentTarget.value as typeof source), setPage(1))} aria-label={t('Source')}>
+              <option value="pos">{t('Till sales')}</option>
+              <option value="later">{t('Collect or deliver')}</option>
+              <option value="web">{t('Web orders')}</option>
+              <option value="all">{t('All orders')}</option>
             </select>
-            <select value={status} onChange={(e) => (setStatus(e.currentTarget.value), setPage(1))} aria-label="Status">
-              <option value="">Any status</option>
+            <select value={status} onChange={(e) => (setStatus(e.currentTarget.value), setPage(1))} aria-label={t('Status')}>
+              <option value="">{t('Any status')}</option>
               {Object.entries(STATUSES).map(([k, l]) => (
                 <option key={k} value={k}>
-                  {l}
+                  {t(l)}
                 </option>
               ))}
             </select>
@@ -737,13 +1073,13 @@ export function Orders() {
                 <button class="row-button grow" onClick={() => setOpen(o.id)}>
                   <strong>#{o.number}</strong>
                   <span class="muted">{when(o.date)}</span>
-                  <span>{o.customer || 'Walk-in'}</span>
+                  <span>{o.customer || t('Walk-in')}</span>
                   <span class="muted">
-                    {o.item_count} item{o.item_count === 1 ? '' : 's'} · {o.payment}
+                    {tn('{n} item', '{n} items', o.item_count)} · {o.payment}
                     {!o.pos && o.shipping_method && ` · ${o.shipping_method}`}
-                    {o.fulfil && ` · ${o.fulfil === 'collect' ? 'To collect' : 'To deliver'}`}
+                    {o.fulfil && ` · ${o.fulfil === 'collect' ? t('To collect') : t('To deliver')}`}
                   </span>
-                  <span class={`status ${o.status}`}>{STATUSES[o.status] ?? o.status}</span>
+                  <span class={`status ${o.status}`}>{t(STATUSES[o.status] ?? o.status)}</span>
                   <strong class="num">
                     {money(o.total)}
                     {o.refunded > 0 && <small class="error"> −{money(o.refunded)}</small>}
@@ -751,18 +1087,18 @@ export function Orders() {
                 </button>
               </li>
             ))}
-            {result && result.orders.length === 0 && <li class="muted">No orders found.</li>}
+            {result && result.orders.length === 0 && <li class="muted">{t('No orders found.')}</li>}
           </ul>
           {result && result.total_pages > 1 && (
             <div class="pager">
               <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
-                Newer
+                {t('Newer')}
               </button>
               <span>
-                Page {page} of {result.total_pages}
+                {t('Page {page} of {total}', { page, total: result.total_pages })}
               </span>
               <button disabled={page >= result.total_pages} onClick={() => setPage(page + 1)}>
-                Older
+                {t('Older')}
               </button>
             </div>
           )}

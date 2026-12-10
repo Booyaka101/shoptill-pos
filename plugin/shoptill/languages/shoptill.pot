@@ -12,6 +12,10 @@ msgstr ""
 msgid "%1$s paid at the till by %2$s on %3$s."
 msgstr ""
 
+#: includes/class-app.php
+msgid "%s POS"
+msgstr ""
+
 #: includes/class-orders.php
 msgid "%s So it waits to be collected."
 msgstr ""
@@ -60,6 +64,10 @@ msgstr ""
 msgid "Admin new-order emails"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "All"
+msgstr ""
+
 #: includes/class-admin.php
 msgid "Allow price-embedded scale barcodes (such as 29...) to set this item's price at the till."
 msgstr ""
@@ -68,8 +76,16 @@ msgstr ""
 msgid "An account with that email address already exists."
 msgstr ""
 
+#: includes/class-orders.php
+msgid "An exchange needs returned items and replacement items."
+msgstr ""
+
 #: includes/class-rest.php
 msgid "Another account already uses that email address."
+msgstr ""
+
+#: includes/class-catalog.php
+msgid "Another product already uses that SKU."
 msgstr ""
 
 #: includes/class-auth.php
@@ -96,16 +112,52 @@ msgstr ""
 msgid "At the till."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Backorder"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Bank transfer"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Cancel"
 msgstr ""
 
 #: includes/class-settings.php
 msgid "Card"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Cart"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Cash"
+msgstr ""
+
+#: includes/class-i18n.php
+#: includes/class-shifts.php
+msgid "Cash in"
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "Cash movement type must be in or out."
+msgstr ""
+
+#: includes/class-i18n.php
+#: includes/class-shifts.php
+msgid "Cash out"
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Cash refunds cannot exceed the cash paid on this order."
+msgstr ""
+
+#: includes/class-i18n.php
+#: includes/class-orders.php
+#: includes/class-settings.php
+msgid "Cash rounding"
 msgstr ""
 
 #: includes/class-settings.php
@@ -124,6 +176,14 @@ msgstr ""
 msgid "Cashiers may change prices"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Change"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Charge"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Cheque"
 msgstr ""
@@ -136,12 +196,40 @@ msgstr ""
 msgid "Choose how the money goes back."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Clear"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Clear a name to remove that register. Past orders keep the register name they were taken on."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Close shift"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Collect"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Completed"
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "Could not close shift."
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "Could not open shift."
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "Could not save cash movement."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Counted cash"
 msgstr ""
 
 #: includes/class-orders.php
@@ -160,8 +248,24 @@ msgstr ""
 msgid "Coupon \"%s\" is limited per customer. Choose the customer first."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Credit Note"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Custom item"
+msgstr ""
+
 #: includes/class-orders.php
 msgid "Custom items need a name and a valid tax class."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Customer"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Customer display"
 msgstr ""
 
 #: includes/class-settings.php
@@ -176,16 +280,40 @@ msgstr ""
 msgid "Date must be YYYY-MM-DD."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Deliver"
+msgstr ""
+
 #: includes/class-orders.php
 msgid "Delivery"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Discount"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Done"
 msgstr ""
 
 #: includes/class-settings.php
 msgid "Each till that sells through the POS. Orders are tagged with the register and outlet they were taken on."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Email"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Enabled"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Enter PIN"
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "Enter the cash as an amount above zero."
 msgstr ""
 
 #: includes/class-reports.php
@@ -208,6 +336,30 @@ msgstr ""
 msgid "Every payment needs a finite amount."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Exchange"
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Exchange at the till"
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Exchange credit"
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Exchange from order #%s."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Exchanged to order #%s."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Expected cash"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Footer"
 msgstr ""
@@ -218,6 +370,10 @@ msgstr ""
 
 #: includes/class-catalog.php
 msgid "Give a regular price, and any sale price below it."
+msgstr ""
+
+#: includes/class-catalog.php
+msgid "Give the product a name."
 msgstr ""
 
 #: includes/class-settings.php
@@ -232,8 +388,20 @@ msgstr ""
 msgid "ID"
 msgstr ""
 
+#: includes/class-auth.php
+msgid "Invalid PIN."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Invalid exchange return total."
+msgstr ""
+
 #: includes/class-orders.php
 msgid "Invalid refund line."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Invalid refund payment."
 msgstr ""
 
 #: includes/class-reports.php
@@ -276,8 +444,16 @@ msgstr ""
 msgid "Let the till sell products with no stock left. Stock goes negative."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Lock till"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Logo URL"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Low stock"
 msgstr ""
 
 #: includes/class-orders.php
@@ -294,6 +470,14 @@ msgstr ""
 
 #: includes/class-orders.php
 msgid "Missing or malformed client_id."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Nearest 5 cents (0.05)"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Needs manager review"
 msgstr ""
 
 #: includes/class-admin.php
@@ -320,8 +504,16 @@ msgstr ""
 msgid "Needs manager review: a zero-price custom item was sold by an account that may not change prices; the sale is kept on hold."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "New product"
+msgstr ""
+
 #: includes/class-catalog.php
 msgid "No cost of goods plugin is active on the shop."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "None"
 msgstr ""
 
 #: includes/class-orders.php
@@ -330,6 +522,10 @@ msgstr ""
 
 #: includes/class-reports.php
 msgid "Not recorded"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Note"
 msgstr ""
 
 #: includes/class-orders.php
@@ -348,8 +544,16 @@ msgstr ""
 msgid "Offer a tip on the charge screen as preset percentages. The tip goes on the order as a fee and into the day's takings."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Offline"
+msgstr ""
+
 #: includes/class-orders.php
 msgid "On account"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Online"
 msgstr ""
 
 #: includes/class-orders.php
@@ -396,8 +600,20 @@ msgstr ""
 msgid "Open POS"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Open shift"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Open the till at"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Opening float"
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "Opening float must be a number, zero or more."
 msgstr ""
 
 #: includes/class-rest.php
@@ -412,8 +628,20 @@ msgstr ""
 msgid "Other"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Out of stock"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Outlet"
+msgstr ""
+
+#: includes/class-auth.php
+msgid "PIN must be 4 to 6 digits."
+msgstr ""
+
+#: includes/class-app.php
+msgid "POS"
 msgstr ""
 
 #: includes/class-plugin.php
@@ -434,6 +662,14 @@ msgstr ""
 
 #: includes/class-settings.php
 msgid "Paper width"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Park"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Parked"
 msgstr ""
 
 #: includes/class-settings.php
@@ -457,11 +693,23 @@ msgid "Payments add up to %s more than the total."
 msgstr ""
 
 #: includes/class-orders.php
+msgid "Payments do not cover the exchange balance."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Payments exceed the exchange balance."
+msgstr ""
+
+#: includes/class-orders.php
 msgid "Payments fall %s short of the total, so the order is on hold."
 msgstr ""
 
 #: includes/class-settings.php
 msgid "Phone"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Pinned"
 msgstr ""
 
 #: includes/class-admin.php
@@ -470,6 +718,10 @@ msgstr ""
 
 #: includes/class-catalog.php
 msgid "Prices must be numbers, zero or more."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Print"
 msgstr ""
 
 #: includes/class-settings.php
@@ -492,6 +744,10 @@ msgstr ""
 msgid "Product not found."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Receipt"
+msgstr ""
+
 #: includes/class-rest.php
 msgid "Receipt emailed to %s from the till."
 msgstr ""
@@ -500,8 +756,24 @@ msgstr ""
 msgid "Receipts"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Recent"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Refund"
+msgstr ""
+
 #: includes/class-orders.php
 msgid "Refund amount is zero or more than is left to refund."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Refund payments must match the refund total."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Refunded"
 msgstr ""
 
 #: includes/class-orders.php
@@ -520,12 +792,40 @@ msgstr ""
 msgid "Registers"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Remove"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Reports"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Returns policy, thank-you note."
 msgstr ""
 
+#: includes/class-settings.php
+msgid "Round cash payments to the nearest 5 cents (0.05) for currencies without 1-cent coins."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Save"
+msgstr ""
+
 #: includes/class-reports.php
 msgid "Say what the cash was for."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Search"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Search products"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Sell"
 msgstr ""
 
 #: includes/class-settings.php
@@ -540,6 +840,14 @@ msgstr ""
 msgid "Send the \"New order\" admin email for POS sales."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Settings"
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "Shift not found."
+msgstr ""
+
 #: includes/class-settings.php
 msgid "ShopTill"
 msgstr ""
@@ -550,6 +858,14 @@ msgstr ""
 
 #: includes/class-settings.php
 msgid "Show SKU"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Sign in"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Sign out"
 msgstr ""
 
 #: includes/class-orders.php
@@ -572,8 +888,28 @@ msgstr ""
 msgid "Status for POS sales"
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Still owed"
+msgstr ""
+
 #: includes/class-catalog.php
 msgid "Stock must be a number, zero or more."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Subtotal"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Switch cashier"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Syncing"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "TOTAL"
 msgstr ""
 
 #: includes/class-orders.php
@@ -588,8 +924,24 @@ msgstr ""
 msgid "Taken offline and synced later."
 msgstr ""
 
+#: includes/class-i18n.php
+msgid "Tax"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Tax exempt"
+msgstr ""
+
 #: includes/class-settings.php
 msgid "Tax number"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Tendered"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Thank you"
 msgstr ""
 
 #: includes/class-reports.php
@@ -677,6 +1029,14 @@ msgstr ""
 msgid "This order has not been paid yet. Take the payment here, or mark it paid in WooCommerce once the money arrives."
 msgstr ""
 
+#: includes/class-shifts.php
+msgid "This register already has an open shift."
+msgstr ""
+
+#: includes/class-shifts.php
+msgid "This shift is already closed."
+msgstr ""
+
 #: includes/class-orders.php
 msgid "Tip"
 msgstr ""
@@ -686,7 +1046,15 @@ msgid "Token rotation requires an active POS token."
 msgstr ""
 
 #: includes/class-auth.php
+msgid "Too many failed PIN attempts. Try again in 15 minutes."
+msgstr ""
+
+#: includes/class-auth.php
 msgid "Too many failed logins. Try again in 15 minutes."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Total"
 msgstr ""
 
 #: includes/class-reports.php
@@ -706,12 +1074,24 @@ msgstr ""
 msgid "Unknown register."
 msgstr ""
 
+#: includes/class-catalog.php
+msgid "Unknown tax class."
+msgstr ""
+
 #: includes/class-settings.php
 msgid "VAT, GST or ABN number shown on receipts."
 msgstr ""
 
 #: includes/class-admin.php
 msgid "Variable-price scale item"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Variance"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "Verify customer age ({age}+)"
 msgstr ""
 
 #: includes/class-catalog.php
@@ -732,4 +1112,24 @@ msgstr ""
 
 #: includes/class-catalog.php
 msgid "Your account cannot see or set costs."
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "{count} item"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "{count} items"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "{count} left"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "{count} order to pack"
+msgstr ""
+
+#: includes/class-i18n.php
+msgid "{count} orders to pack"
 msgstr ""

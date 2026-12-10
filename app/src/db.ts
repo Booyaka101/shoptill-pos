@@ -1,5 +1,15 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { Customer, Product } from './api';
+import type { Customer, Payment, Product } from './api';
+
+export interface CheckoutSession {
+  client_id: string;
+  cart: unknown;
+  payments: Payment[];
+  tip: number;
+  order_id?: number;
+  updated_at: number;
+  user_id?: number;
+}
 
 export interface QueuedOrder {
   client_id: string;
@@ -47,6 +57,7 @@ export interface Receipt {
   cashier: string;
   refunded: number;
   owed?: number;
+  cashRoundingDiff?: number;
   taxExempt?: boolean;
   fulfil?: { how: 'collect' | 'deliver'; to: string[] };
   /** A delivery charge on the sale, with what it came to in shop price terms. */
@@ -160,8 +171,38 @@ export async function forgetUser() {
     kv.delete('clockSkew'),
     kv.delete('customItems'),
     kv.delete('requestIds'),
+    kv.delete('checkoutSession'),
   ]);
   await tx.done;
+}
+
+export async function putProductsBatch(items: Product[]): Promise<void> {
+  if (!items.length) return;
+  const tx = (await db()).transaction('products', 'readwrite');
+  await Promise.all(items.map((p) => tx.store.put(p)));
+  await tx.done;
+}
+
+export async function deleteProductsByIds(ids: number[]): Promise<void> {
+  if (!ids.length) return;
+  const tx = (await db()).transaction('products', 'readwrite');
+  await Promise.all(ids.map((id) => tx.store.delete(id)));
+  await tx.done;
+}
+
+export async function saveCheckoutSession(session: CheckoutSession): Promise<void> {
+  await setKv('checkoutSession', session);
+}
+
+export async function getCheckoutSession(userId?: number): Promise<CheckoutSession | null> {
+  const s = await getKv<CheckoutSession>('checkoutSession');
+  if (!s) return null;
+  if (userId !== undefined && s.user_id !== undefined && s.user_id !== userId) return null;
+  return s;
+}
+
+export async function clearCheckoutSession(): Promise<void> {
+  await delKv('checkoutSession');
 }
 
 /** Commits a queued order and clears the saved open cart (optionally replacing an older queued ID) in one IDB tx. */

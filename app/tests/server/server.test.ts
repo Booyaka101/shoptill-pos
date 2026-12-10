@@ -2075,4 +2075,239 @@ describe.skipIf(!url || !token)('sales API', () => {
       wp('eval', `update_option('woocommerce_shipping_tax_class', ${JSON.stringify(origShipClass)}); update_option('woocommerce_prices_include_tax', ${JSON.stringify(origInc)}); update_option('woocommerce_tax_round_at_subtotal', ${JSON.stringify(origSub)}); foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); } require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${exemptCustomer.id});`);
     }
   }, 60_000);
+
+  it.skipIf(!adminToken)('serves delta stock and tombstones with ETag 304, quick-creates products, and returns pack-counts', async () => {
+    const admin = adminToken!;
+    const sku = `QC-${clientId()}`;
+    expect((await call('products', { name: 'Cashier Blocked', price: 3.5, sku })).status).toBe(403);
+
+    const baseStockRes = await fetch(`${url}/wp-json/shoptill/v1/stock?since=0`, {
+      headers: { Authorization: `Basic ${admin}`, Connection: 'close' },
+    });
+    expect(baseStockRes.status).toBe(200);
+    const baseEtag = baseStockRes.headers.get('etag');
+    const baseStock = await baseStockRes.json();
+    expect(baseStock.full).toBe(true);
+    expect(baseEtag).toBeTruthy();
+
+    const notModifiedStock = await fetch(`${url}/wp-json/shoptill/v1/stock?since=0`, {
+      headers: { Authorization: `Basic ${admin}`, 'If-None-Match': baseEtag!, Connection: 'close' },
+    });
+    expect(notModifiedStock.status).toBe(304);
+
+    const baseTomb = (await call('catalog/tombstones?since=0', undefined, undefined, admin)).json;
+    const created = await call('products', { name: 'Quick Muffin', price: 4.5, sku, manage_stock: true, stock_quantity: 5 }, undefined, admin);
+    expect(created.status).toBe(201);
+    const pid = created.json.id as number;
+
+    try {
+      const updated = await call(`products/${pid}`, { stock: 9 }, undefined, admin);
+      expect(updated.status).toBe(200);
+      const delta = (await call(`stock?since=${baseStock.seq}`, undefined, undefined, admin)).json;
+      expect(delta.full).toBe(false);
+      expect(delta.items[String(pid)]).toMatchObject({ stock_quantity: 9 });
+
+      wp('eval', `wp_trash_post(${pid});`);
+      const tombRes = await fetch(`${url}/wp-json/shoptill/v1/catalog/tombstones?since=${baseTomb.seq}`, {
+        headers: { Authorization: `Basic ${admin}`, Connection: 'close' },
+      });
+      expect(tombRes.status).toBe(200);
+      const tombEtag = tombRes.headers.get('etag');
+      const tombJson = await tombRes.json();
+      expect(tombJson.ids).toContain(pid);
+
+      const tomb304 = await fetch(`${url}/wp-json/shoptill/v1/catalog/tombstones?since=${baseTomb.seq}`, {
+        headers: { Authorization: `Basic ${admin}`, 'If-None-Match': tombEtag!, Connection: 'close' },
+      });
+      expect(tomb304.status).toBe(304);
+
+      const cashierCounts = (await call('orders/pack-counts')).json;
+      const adminCounts = (await call('orders/pack-counts', undefined, undefined, admin)).json;
+      expect(cashierCounts.web).toBe(0);
+      expect(typeof cashierCounts.later).toBe('number');
+      expect(typeof adminCounts.web).toBe('number');
+    } finally {
+      wp('eval', `$p = wc_get_product(${pid}); if ($p) $p->delete(true);`);
+    }
+  }, 60_000);
+
+  it('tracks shift open, idempotent cash-moves, overnight close variance, and report by_tax breakdown', async () => {
+    // Ensure clean register state before opening a shift.
+    const existing = (await call(`shifts/current?register_id=${register}`)).json.shift;
+    if (existing?.id) {
+      await call(`shifts/${existing.id}/close`, { counted_cash: existing.opening_float });
+    }
+    const opened = await call('shifts/open', { register_id: register, opening_float: 50 });
+    expect(opened.status).toBe(201);
+    const shiftId = opened.json.shift.id as number;
+    const createdOrders: number[] = [];
+
+    try {
+      expect((await call('shifts/open', { register_id: register, opening_float: 10 })).status).toBe(409);
+
+      // Backdate shift opened_at by 1 day to test overnight window expected_cash calculation.
+      wp('eval', `global $wpdb; $wpdb->update($wpdb->prefix . 'shoptill_shifts', array('opened_at' => time() - 86400), array('id' => ${shiftId}));`);
+
+      const moveKey = `mv-${clientId()}`;
+      const move1 = await call(`shifts/${shiftId}/cash-move`, { type: 'in', amount: 25, note: 'Extra change', client_id: moveKey });
+      expect(move1.status).toBe(200);
+      const move2 = await call(`shifts/${shiftId}/cash-move`, { type: 'in', amount: 25, note: 'Extra change', client_id: moveKey });
+      expect(move2.status).toBe(200);
+      expect(move2.json.shift.paid_in).toBe(25);
+      expect(move2.json.movement.id).toBe(move1.json.movement.id);
+
+      const cashSale = await sale({});
+      expect(cashSale.status).toBe(200);
+      createdOrders.push(cashSale.json.id);
+
+      const currentBefore = (await call(`shifts/current?register_id=${register}`)).json.shift;
+      expect(currentBefore.expected_cash).toBeNull();
+
+      const expectedApprox = round2(50 + 25 + total);
+      const closed = await call(`shifts/${shiftId}/close`, { counted_cash: round2(expectedApprox + 1), blind: true, variance_note: 'Over by 1' });
+      expect(closed.status).toBe(200);
+      expect(closed.json.shift.status).toBe('closed');
+      expect(closed.json.shift.expected_cash).toBeGreaterThanOrEqual(50 + 25);
+      expect(closed.json.shift.variance).toBeCloseTo(round2(expectedApprox + 1 - closed.json.shift.expected_cash), 2);
+
+      const summary = (await call(`reports/summary?register_id=${register}`)).json;
+      expect(Array.isArray(summary.by_tax)).toBe(true);
+      if (summary.by_tax.length) {
+        expect(summary.by_tax[0]).toMatchObject({
+          rate_id: expect.any(Number),
+          label: expect.any(String),
+          rate: expect.any(Number),
+          net: expect.any(Number),
+          tax: expect.any(Number),
+          gross: expect.any(Number),
+        });
+      }
+      if (adminToken) {
+        const staffSummary = (await call(`reports/summary?register_id=${register}`, undefined, undefined, adminToken)).json;
+        if (staffSummary.totals.profit !== undefined) {
+          expect(typeof staffSummary.totals.margin).toBe('number');
+        }
+      }
+    } finally {
+      wp('eval', `global $wpdb; $wpdb->delete($wpdb->prefix . 'shoptill_shifts', array('id' => ${shiftId})); delete_option('shoptill_shift_moves_' . ${shiftId}); foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); }`);
+    }
+  }, 60_000);
+
+  it.skipIf(!adminToken)('supports split-tender refunds with credit notes, card-to-cash cap, atomic exchanges, 5c rounding, and PIN switching', async () => {
+    const admin = adminToken!;
+    const createdOrders: number[] = [];
+    const origRounding = wp('option', 'get', 'shoptill_cash_rounding').toString().trim();
+    const origCashierRefunds = wp('option', 'get', 'shoptill_cashier_refunds').toString().trim();
+    const pinUserLogin = clientId();
+    const pinUserId = wp('user', 'create', pinUserLogin, `${pinUserLogin}@example.com`, '--role=shoptill_cashier', '--user_pass=pin-pass', '--porcelain').toString().trim();
+
+    try {
+      // 1. Split-tender refund + card-to-cash cap + credit_note.
+      const cardAmt = round2(total - 2);
+      const splitOrder = (
+        await sale({
+          payments: [
+            { method: 'cash', amount: 2 },
+            { method: 'card', amount: cardAmt },
+          ],
+        })
+      ).json;
+      createdOrders.push(splitOrder.id);
+
+      wp('option', 'update', 'shoptill_cashier_refunds', 'yes');
+      const overCash = await call(`orders/${splitOrder.id}/refund`, {
+        amount: round2(total),
+        method: 'cash',
+        register_id: register,
+      });
+      expect(overCash.status).toBe(422);
+      expect(overCash.json.code).toBe('shoptill_refund_method');
+
+      const splitRefund = await refund(splitOrder, {
+        amount: total,
+        payments: [
+          { method: 'cash', amount: 2 },
+          { method: 'card', amount: cardAmt },
+        ],
+        reason: 'Changed mind',
+      });
+      expect(splitRefund.status).toBe(200);
+      expect(splitRefund.json.credit_note.number).toMatch(/^CN-/);
+      expect(splitRefund.json.refunds[0].method).toBe('split');
+      expect(splitRefund.json.refunds[0].payments).toHaveLength(2);
+
+      // 2. Atomic exchange (return 1 unit, take 2 units, idempotent by client_id).
+      const twoLines = [{ product_id: product.id, qty: 2, price: product.price }];
+      const twoTotal = await due({ lines: twoLines });
+      const origOrder = (await sale({ lines: twoLines, payments: [{ method: 'cash', amount: twoTotal }] })).json;
+      createdOrders.push(origOrder.id);
+
+      const exClientId = `ex-${clientId()}`;
+      const exBody = {
+        return_items: [{ item_id: origOrder.items[0].id, qty: 1, restock: true }],
+        new_lines: twoLines,
+        payments: [{ method: 'cash', amount: round2(twoTotal - origOrder.total / 2) }],
+        register_id: register,
+        client_id: exClientId,
+        reason: 'Size swap',
+      };
+      const ex1 = await call(`orders/${origOrder.id}/exchange`, exBody, undefined, admin);
+      expect(ex1.status).toBe(200);
+      createdOrders.push(ex1.json.order.id);
+      expect(ex1.json.credit_note.number).toMatch(/^CN-/);
+      expect(ex1.json.net_due).toBeGreaterThan(0);
+      const ex2 = await call(`orders/${origOrder.id}/exchange`, exBody, undefined, admin);
+      expect(ex2.status).toBe(200);
+      expect(ex2.json.order.id).toBe(ex1.json.order.id);
+
+      // 3. 5-cent Swedish cash rounding.
+      wp('option', 'update', 'shoptill_cash_rounding', '5c');
+      expect((await call('bootstrap')).json.cash_rounding).toBe('5c');
+      const roundedSale = await call(
+        'orders',
+        {
+          client_id: clientId(),
+          register_id: register,
+          lines: [{ name: 'Bulk item', qty: 1, price: 4.52, taxable: false }],
+          payments: [{ method: 'cash', amount: 4.5 }],
+        },
+        undefined,
+        admin,
+      );
+      expect(roundedSale.status).toBe(200);
+      createdOrders.push(roundedSale.json.id);
+      expect(roundedSale.json.total).toBe(4.5);
+      expect(Number(wp('eval', `echo wc_get_order(${roundedSale.json.id})->get_meta('_shoptill_cash_rounding');`).toString())).toBeCloseTo(-0.02, 2);
+
+      // 4. PIN set + PIN switch + per-IP rate limiting.
+      const pinTok = await signIn(pinUserLogin, 'pin-pass');
+      expect((await call('auth/pin', { pin: '12' }, undefined, pinTok)).status).toBe(422);
+      expect((await call('auth/pin', { pin: '4829' }, undefined, pinTok)).status).toBe(200);
+
+      const switched = await call('auth/pin-switch', { pin: '4829', user_id: Number(pinUserId), register_id: register });
+      expect(switched.status).toBe(200);
+      expect(switched.json.user.id).toBe(Number(pinUserId));
+      expect((await call('bootstrap', undefined, undefined, switched.json.token)).status).toBe(200);
+
+      await withPlugin(
+        `add_filter('shoptill_client_ip', function ($ip) { return isset($_SERVER['HTTP_X_TEST_IP']) ? sanitize_text_field($_SERVER['HTTP_X_TEST_IP']) : $ip; });`,
+        async () => {
+          const badPin = () =>
+            fetch(`${url}/wp-json/shoptill/v1/auth/pin-switch`, {
+              method: 'POST',
+              headers: { Authorization: `Basic ${token}`, 'Content-Type': 'application/json', 'X-Test-Ip': '198.51.100.77', Connection: 'close' },
+              body: JSON.stringify({ pin: '0000', user_id: Number(pinUserId) }),
+            });
+          for (let i = 0; i < 10; i++) {
+            expect((await badPin()).status).toBe(401);
+          }
+          const lockedPin = await badPin();
+          expect(lockedPin.status).toBe(429);
+          expect((await lockedPin.json()).code).toBe('shoptill_locked');
+        },
+      );
+    } finally {
+      wp('eval', `update_option('shoptill_cash_rounding', ${JSON.stringify(origRounding || 'none')}); update_option('shoptill_cashier_refunds', ${JSON.stringify(origCashierRefunds || 'no')}); global $wpdb; $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '%transient%shoptill_pin_%'"); foreach (array(${createdOrders.join(',')}) as $id) { $o = wc_get_order($id); if ($o) $o->delete(true); } require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${pinUserId});`);
+    }
+  }, 60_000);
 });

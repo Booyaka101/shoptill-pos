@@ -180,3 +180,33 @@ export function quickCash(due: number): number[] {
 export function round(amount: number): number {
   return phpRound(amount, currency.decimals);
 }
+
+export type CashRoundingMode = 'half_up' | 'half_even' | 'down' | 'up';
+
+/** Rounds a cash amount to the nearest 5 cents (Swedish/CH/AU/CA/NZ/FI/NL cash rounding). */
+export function roundCash5c(amount: number, mode: CashRoundingMode = 'half_up'): number {
+  if (!Number.isFinite(amount) || amount === 0) return 0;
+  const sign = amount < 0 ? -1 : 1;
+  const units = Number((Math.abs(amount) / 0.05).toPrecision(15));
+  const floor = Math.floor(units);
+  const diff = units - floor;
+  let roundedUnits: number;
+  if (diff < 1e-9) roundedUnits = floor;
+  else if (mode === 'down') roundedUnits = floor;
+  else if (mode === 'up') roundedUnits = floor + 1;
+  else if (diff > 0.5) roundedUnits = floor + 1;
+  else if (diff < 0.5) roundedUnits = floor;
+  else if (mode === 'half_even') roundedUnits = floor % 2 === 0 ? floor : floor + 1;
+  else roundedUnits = floor + 1;
+  return sign * phpRound(roundedUnits * 0.05, 2);
+}
+
+export function applyCashRounding(
+  due: number,
+  setting: 'none' | '5c' | undefined,
+  mode: CashRoundingMode = 'half_up',
+): { cashDue: number; roundingDiff: number } {
+  if (setting !== '5c' || due <= 0) return { cashDue: round(due), roundingDiff: 0 };
+  const cashDue = roundCash5c(due, mode);
+  return { cashDue, roundingDiff: phpRound(cashDue - due, 2) };
+}

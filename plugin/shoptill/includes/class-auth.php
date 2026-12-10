@@ -14,10 +14,12 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Auth {
 
-	const APP_ID       = '6d0c9a52-3f4e-4b0f-9a5e-5a8f2b1c7e11';
-	const META_TOKENS  = '_shoptill_tokens';
-	const MAX_FAILURES = 10;
-	const MAX_PER_IP   = 200;
+	const APP_ID           = '6d0c9a52-3f4e-4b0f-9a5e-5a8f2b1c7e11';
+	const META_TOKENS      = '_shoptill_tokens';
+	const META_PIN_HASH    = '_shoptill_pin_hash';
+	const MAX_FAILURES     = 10;
+	const MAX_PIN_ATTEMPTS = 10;
+	const MAX_PER_IP       = 200;
 	const LOCKOUT      = 15 * MINUTE_IN_SECONDS;
 	const STALE        = 90 * DAY_IN_SECONDS;
 	const TOKEN_TTL    = 7 * DAY_IN_SECONDS;
@@ -278,6 +280,76 @@ final class Auth {
 		WP_Application_Passwords::delete_application_password( $user->ID, $uuid );
 		self::forget_token_meta( $user->ID, array( $uuid ) );
 		return $issued;
+	}
+
+	/**
+	 * Stores a 4-6 digit hashed quick-switch PIN for the authenticated POS user.
+	 */
+	public static function set_pin( WP_REST_Request $request ) {
+		$pin = trim( Plugin::text( $request['pin'] ) );
+		if ( ! preg_match( '/^\d{4,6}$/', $pin ) ) {
+			return new WP_Error( 'shoptill_pin', __( 'PIN must be 4 to 6 digits.', 'shoptill' ), array( 'status' => 422 ) );
+		}
+		update_user_meta( get_current_user_id(), self::META_PIN_HASH, wp_hash_password( $pin ) );
+		return array( 'ok' => true );
+	}
+
+	/**
+	 * Switches the active till user by 4-6 digit PIN without leaking other users' PII.
+	 */
+	public static function pin_switch( WP_REST_Request $request ) {
+		if ( is_multisite() ) {
+			return self::multisite_error( 501 );
+		}
+		$pin = trim( Plugin::text( $request['pin'] ) );
+		if ( ! preg_match( '/^\d{4,6}$/', $pin ) ) {
+			return new WP_Error( 'shoptill_pin', __( 'PIN must be 4 to 6 digits.', 'shoptill' ), array( 'status' => 422 ) );
+		}
+		$ip = self::client_ip();
+
+		return Locks::with_keys(
+			array( 'pin_' . md5( $ip ) ),
+			static function () use ( $request, $pin, $ip ) {
+				$key      = 'shoptill_pin_ip_' . md5( $ip );
+				$failures = (int) get_transient( $key );
+				if ( $failures >= self::MAX_PIN_ATTEMPTS ) {
+					return new WP_Error( 'shoptill_locked', __( 'Too many failed PIN attempts. Try again in 15 minutes.', 'shoptill' ), array( 'status' => 429 ) );
+				}
+
+				$matched  = null;
+				$target   = isset( $request['user_id'] ) ? (int) $request['user_id'] : 0;
+				$staff    = $target
+					? array_filter( array( get_userdata( $target ) ) )
+					: get_users(
+						array(
+							'meta_key' => self::META_PIN_HASH, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+							'number'   => 100,
+						)
+					);
+				foreach ( $staff as $candidate ) {
+					if ( ! $candidate instanceof WP_User || ! user_can( $candidate, Plugin::CAP_USE ) ) {
+						continue;
+					}
+					$hash = (string) get_user_meta( $candidate->ID, self::META_PIN_HASH, true );
+					if ( '' !== $hash && wp_check_password( $pin, $hash, $candidate->ID ) ) {
+						$matched = $candidate;
+						break;
+					}
+				}
+
+				if ( ! $matched ) {
+					set_transient( $key, $failures + 1, self::LOCKOUT );
+					return new WP_Error( 'shoptill_bad_pin', __( 'Invalid PIN.', 'shoptill' ), array( 'status' => 401 ) );
+				}
+
+				delete_transient( $key );
+				$device = sanitize_text_field( Plugin::text( $request['device'] ) );
+				if ( '' === $device && ! empty( $request['register_id'] ) ) {
+					$device = sanitize_key( Plugin::text( $request['register_id'] ) );
+				}
+				return self::issue_token( $matched, $device );
+			}
+		);
 	}
 
 	private static function issue_token( WP_User $user, $device ) {

@@ -1,9 +1,12 @@
+import { getCurrency } from './money';
+
 // A spreadsheet opens a cell starting with one of these as a formula.
 const FORMULA = /^\s*[=+\-@\t\r]/;
 
 export interface CsvOptions {
   delimiter?: string;
   decimalSeparator?: string;
+  bom?: boolean;
 }
 
 function cell(v: string | number, delimiter: string, decimalSeparator: string) {
@@ -16,7 +19,9 @@ function cell(v: string | number, delimiter: string, decimalSeparator: string) {
 }
 
 export const toCsv = (rows: (string | number)[][], opts?: CsvOptions) => {
-  const delimiter = opts?.delimiter ?? ',';
-  const decimalSeparator = opts?.decimalSeparator ?? '.';
-  return rows.map((r) => r.map((v) => cell(v, delimiter, decimalSeparator)).join(delimiter)).join('\r\n');
+  const curDec = getCurrency().decimal_separator;
+  const decimalSeparator = opts?.decimalSeparator ?? (curDec === ',' ? ',' : '.');
+  const delimiter = opts?.delimiter ?? (decimalSeparator === ',' ? ';' : ',');
+  const body = rows.map((r) => r.map((v) => cell(v, delimiter, decimalSeparator)).join(delimiter)).join('\r\n');
+  return opts?.bom ? `\uFEFF${body}` : body;
 };

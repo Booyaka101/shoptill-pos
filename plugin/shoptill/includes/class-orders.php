@@ -34,8 +34,14 @@ final class Orders {
 	const META_REQUEST      = '_shoptill_request';
 	const META_ATTEMPT      = '_shoptill_attempt';
 	const META_FULFIL       = '_shoptill_fulfil';
-	const META_TIP          = '_shoptill_tip';
-	const META_NEEDS_REVIEW = '_shoptill_needs_review';
+	const META_TIP             = '_shoptill_tip';
+	const META_NEEDS_REVIEW    = '_shoptill_needs_review';
+	const META_REFUND_PAYMENTS = '_shoptill_refund_payments';
+	const META_CREDIT_NOTE     = '_shoptill_credit_note_number';
+	const META_EXCHANGE_CREDIT = '_shoptill_exchange_credit';
+	const META_EXCHANGED_FROM  = '_shoptill_exchanged_from';
+	const META_EXCHANGED_TO    = '_shoptill_exchanged_to';
+	const META_CASH_ROUNDING   = '_shoptill_cash_rounding';
 
 	// What a web order goes through while it is packed and handed over.
 	const FULFIL_STATUSES = array( 'processing', 'on-hold', 'completed' );
@@ -283,7 +289,7 @@ final class Orders {
 	 */
 	private static function balance( WC_Order $order, array $payments, $before_refund = PHP_INT_MAX ) {
 		$decimals = wc_get_price_decimals();
-		$paid     = array_sum( wp_list_pluck( $payments, 'amount' ) );
+		$paid     = array_sum( wp_list_pluck( $payments, 'amount' ) ) + (float) $order->get_meta( self::META_EXCHANGE_CREDIT );
 		foreach ( $order->get_refunds() as $refund ) {
 			if ( $refund->get_id() < $before_refund ) {
 				// One made in WooCommerce on an order still waiting for its money can only come off what is owed.
@@ -715,8 +721,37 @@ final class Orders {
 
 			$decimals  = wc_get_price_decimals();
 			$due       = (float) $order->get_total();
-			$shortfall = self::balance( $order, $payments );
 			$tolerance = self::tolerance( $order );
+			if ( '5c' === Settings::cash_rounding() && $payments ) {
+				$cash_paid = 0.0;
+				$non_cash  = 0.0;
+				foreach ( $payments as $p ) {
+					if ( 'cash' === $p['method'] ) {
+						$cash_paid += (float) $p['amount'];
+					} else {
+						$non_cash += (float) $p['amount'];
+					}
+				}
+				$remaining = round( $due - $non_cash, $decimals );
+				if ( $cash_paid > 0 && $remaining > 0 ) {
+					$rounded_cash  = round( round( $remaining * 20, 0, PHP_ROUND_HALF_UP ) / 20, $decimals );
+					$rounding_diff = round( $rounded_cash - $remaining, $decimals );
+					if ( 0.0 !== $rounding_diff && ( $offline || abs( $cash_paid - $rounded_cash ) <= $tolerance ) ) {
+						$rounding_fee = new \WC_Order_Item_Fee();
+						$rounding_fee->set_name( __( 'Cash rounding', 'shoptill' ) );
+						$rounding_fee->set_amount( $rounding_diff );
+						$rounding_fee->set_total( $rounding_diff );
+						$rounding_fee->set_tax_status( 'none' );
+						$rounding_fee->update_meta_data( self::META_CASH_ROUNDING, 'yes' );
+						$order->add_item( $rounding_fee );
+						$order->update_meta_data( self::META_CASH_ROUNDING, $rounding_diff );
+						$order->calculate_totals( false );
+						$due = (float) $order->get_total();
+					}
+				}
+			}
+
+			$shortfall = self::balance( $order, $payments );
 			$pay_later = ! empty( $payload['pay_later'] ) && $order->get_customer_id() && Settings::flag( 'pay_later' );
 			$on_hold   = false;
 			// Coupons priced offline, or while the shop couldn't be asked, can come to something else by now. The
@@ -1395,6 +1430,11 @@ final class Orders {
 			return;
 		}
 		if ( ! $payments ) {
+			if ( (float) $order->get_meta( self::META_EXCHANGE_CREDIT ) > 0 ) {
+				$order->set_payment_method( 'shoptill_exchange' );
+				$order->set_payment_method_title( __( 'Exchange credit', 'shoptill' ) );
+				return;
+			}
 			$order->set_payment_method( 'shoptill_none' );
 			$order->set_payment_method_title( (float) $order->get_total() > 0 ? __( 'On account', 'shoptill' ) : __( 'Nothing to pay', 'shoptill' ) );
 			return;
@@ -1435,18 +1475,48 @@ final class Orders {
 	}
 
 	/**
-	 * Refund whole lines by quantity, or a plain amount when no lines are given.
+	 * Allocates the next monotonic sequence number for a sequence key.
 	 *
-	 * @param WC_Order $order   The order.
-	 * @param array    $payload { lines: [{item_id, qty}], amount?, restock, reason, method }.
+	 * @param string $seq_key Sequence identifier.
+	 * @param string $prefix  Optional string prefix.
+	 * @return string
 	 */
-	public static function refund( WC_Order $order, array $payload ) {
-		$decimals   = wc_get_price_decimals();
-		$line_items = array();
-		$amount     = 0;
+	private static function next_sequence( $seq_key, $prefix = '' ) {
+		global $wpdb;
+		$table   = Schema::table( 'sequences' );
+		$seq_key = substr( sanitize_key( $seq_key ), 0, 128 );
+		return Locks::with_keys(
+			array( 'seq_' . $seq_key ),
+			static function () use ( $wpdb, $table, $seq_key, $prefix ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads current monotonic sequence number under lock.
+				$current = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT next_val FROM %i WHERE seq_key = %s', $table, $seq_key ) );
+				$num     = $current > 0 ? $current : 1;
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advances monotonic sequence number under lock.
+				$wpdb->query(
+					$wpdb->prepare(
+						'INSERT INTO %i (seq_key, next_val, updated_at) VALUES (%s, %d, %d) ON DUPLICATE KEY UPDATE next_val = VALUES(next_val), updated_at = VALUES(updated_at)',
+						$table,
+						$seq_key,
+						$num + 1,
+						time()
+					)
+				);
+				$formatted = $prefix . str_pad( (string) $num, 6, '0', STR_PAD_LEFT );
+				return (string) apply_filters( 'shoptill_format_credit_note_number', $formatted, $num, $seq_key );
+			}
+		);
+	}
 
-		$wanted = array();
-		foreach ( isset( $payload['lines'] ) ? (array) $payload['lines'] : array() as $line ) {
+	/**
+	 * Builds validated WooCommerce refund line items and total from payload lines.
+	 *
+	 * @return array{line_items: array, amount: float}|WP_Error
+	 */
+	private static function build_refund_lines( WC_Order $order, array $raw_lines, $decimals ) {
+		$line_items = array();
+		$amount     = 0.0;
+		$wanted     = array();
+		foreach ( $raw_lines as $line ) {
 			if ( ! is_array( $line ) ) {
 				return new WP_Error( 'shoptill_refund_line', __( 'Invalid refund line.', 'shoptill' ), array( 'status' => 422 ) );
 			}
@@ -1455,7 +1525,6 @@ final class Orders {
 		}
 
 		foreach ( $wanted as $item_id => $qty ) {
-			// get_item() loads any order's item by ID, so ownership is checked here.
 			$item = $order->get_item( $item_id );
 			if ( ! $item instanceof WC_Order_Item_Product || $item->get_order_id() !== $order->get_id() || $qty <= 0 ) {
 				return new WP_Error( 'shoptill_refund_line', __( 'Invalid refund line.', 'shoptill' ), array( 'status' => 422 ) );
@@ -1466,14 +1535,13 @@ final class Orders {
 				return new WP_Error( 'shoptill_refund_qty', sprintf( __( 'Only %1$s of %2$s can still be refunded.', 'shoptill' ), $refundable, $item->get_name() ), array( 'status' => 422 ) );
 			}
 
-			// The last units back take whatever is left of the line, so unit refunds add up to the order.
 			$last       = $qty >= $refundable;
 			$share      = $qty / $item->get_quantity();
 			$line_total = $last ? (float) $item->get_total() - $order->get_total_refunded_for_item( $item_id ) : (float) $item->get_total() * $share;
 			$line_total = round( $line_total, $decimals );
 			$line_taxes = array();
 			$taxes      = $item->get_taxes();
-			foreach ( $taxes['total'] as $rate_id => $tax ) {
+			foreach ( (array) ( $taxes['total'] ?? array() ) as $rate_id => $tax ) {
 				$tax                    = $last ? (float) $tax - $order->get_tax_refunded_for_item( $item_id, $rate_id ) : (float) $tax * $share;
 				$line_taxes[ $rate_id ] = round( $tax, $decimals );
 			}
@@ -1486,9 +1554,146 @@ final class Orders {
 			$amount                       += $line_total + array_sum( $line_taxes );
 		}
 
+		return array(
+			'line_items' => $line_items,
+			'amount'     => $amount,
+		);
+	}
+
+	/**
+	 * Validates single or split-tender refund payment legs and enforces the card-to-cash refund cap for cashiers.
+	 *
+	 * @return array{legs: array, method: string}|WP_Error
+	 */
+	private static function resolve_refund_payments( WC_Order $order, array $payload, $paid_back, array $methods, $decimals ) {
+		if ( $paid_back <= 0 ) {
+			return array(
+				'legs'   => array(),
+				'method' => '',
+			);
+		}
+		$legs    = array();
+		$raw_legs = ! empty( $payload['payments'] ) && is_array( $payload['payments'] )
+			? $payload['payments']
+			: ( ! empty( $payload['refund_payments'] ) && is_array( $payload['refund_payments'] ) ? $payload['refund_payments'] : null );
+
+		if ( null !== $raw_legs ) {
+			foreach ( $raw_legs as $leg ) {
+				if ( ! is_array( $leg ) ) {
+					return new WP_Error( 'shoptill_refund_method', __( 'Invalid refund payment.', 'shoptill' ), array( 'status' => 422 ) );
+				}
+				$m   = isset( $leg['method'] ) ? sanitize_key( $leg['method'] ) : '';
+				$amt = round( self::number( $leg['amount'] ?? 0 ), $decimals );
+				if ( ! isset( $methods[ $m ] ) || $amt <= 0 ) {
+					return new WP_Error( 'shoptill_refund_method', __( 'Choose how the money goes back.', 'shoptill' ), array( 'status' => 422 ) );
+				}
+				$legs[] = array(
+					'method' => $m,
+					'label'  => $methods[ $m ],
+					'amount' => $amt,
+				);
+			}
+			if ( ! $legs || abs( array_sum( wp_list_pluck( $legs, 'amount' ) ) - $paid_back ) > self::tolerance( $order ) ) {
+				return new WP_Error( 'shoptill_refund_amount', __( 'Refund payments must match the refund total.', 'shoptill' ), array( 'status' => 422 ) );
+			}
+		} else {
+			$method = isset( $payload['method'] ) ? sanitize_key( $payload['method'] ) : '';
+			if ( ! isset( $methods[ $method ] ) ) {
+				return new WP_Error( 'shoptill_refund_method', __( 'Choose how the money goes back.', 'shoptill' ), array( 'status' => 422 ) );
+			}
+			$legs[] = array(
+				'method' => $method,
+				'label'  => $methods[ $method ],
+				'amount' => $paid_back,
+			);
+		}
+
+		// Card-to-cash refund cap for non-managers: cash refunded cannot exceed original cash paid.
+		$new_cash = 0.0;
+		foreach ( $legs as $leg ) {
+			if ( 'cash' === $leg['method'] ) {
+				$new_cash += $leg['amount'];
+			}
+		}
+		if ( $new_cash > 0 && ! current_user_can( 'manage_woocommerce' ) ) {
+			$orig_cash = 0.0;
+			foreach ( self::payments( $order ) as $p ) {
+				if ( 'cash' === ( $p['method'] ?? '' ) ) {
+					$orig_cash += (float) $p['amount'];
+				}
+			}
+			$prior_cash = 0.0;
+			foreach ( $order->get_refunds() as $prior ) {
+				$prior_legs = $prior->get_meta( self::META_REFUND_PAYMENTS );
+				if ( is_array( $prior_legs ) && $prior_legs ) {
+					foreach ( $prior_legs as $pl ) {
+						if ( 'cash' === ( $pl['method'] ?? '' ) ) {
+							$prior_cash += (float) $pl['amount'];
+						}
+					}
+				} elseif ( 'cash' === $prior->get_meta( self::META_REFUND_BY ) ) {
+					$prior_cash += max( 0.0, (float) $prior->get_amount() - self::off_owed( $prior ) );
+				}
+			}
+			if ( $prior_cash + $new_cash > $orig_cash + self::tolerance( $order ) ) {
+				return new WP_Error( 'shoptill_refund_method', __( 'Cash refunds cannot exceed the cash paid on this order.', 'shoptill' ), array( 'status' => 422 ) );
+			}
+		}
+
+		$summary_method = count( $legs ) > 1 ? 'split' : $legs[0]['method'];
+		return array(
+			'legs'   => $legs,
+			'method' => $summary_method,
+		);
+	}
+
+	/**
+	 * Credit note summary payload for a refund.
+	 */
+	public static function credit_note_payload( WC_Order_Refund $refund, WC_Order $order ) {
+		$legs = $refund->get_meta( self::META_REFUND_PAYMENTS );
+		if ( ! is_array( $legs ) ) {
+			$method = (string) $refund->get_meta( self::META_REFUND_BY );
+			$legs   = '' !== $method ? array( array( 'method' => $method, 'amount' => (float) $refund->get_amount() ) ) : array();
+		}
+		$number = (string) $refund->get_meta( self::META_CREDIT_NOTE );
+		return array(
+			'number'     => '' !== $number ? $number : (string) $refund->get_id(),
+			'order_id'   => $order->get_id(),
+			'refund_id'  => $refund->get_id(),
+			'reason'     => (string) $refund->get_reason(),
+			'total'      => (float) $refund->get_amount(),
+			'tax_total'  => abs( (float) $refund->get_total_tax() ),
+			'payments'   => $legs,
+			'created_at' => $refund->get_date_created() ? $refund->get_date_created()->getTimestamp() : time(),
+		);
+	}
+
+	/**
+	 * Refund whole lines by quantity, or a plain amount when no lines are given.
+	 *
+	 * @param WC_Order $order   The order.
+	 * @param array    $payload { lines|items: [{item_id, qty}], amount?, payments?, restock, reason, method }.
+	 */
+	public static function refund( WC_Order $order, array $payload ) {
+		$decimals  = wc_get_price_decimals();
+		$raw_lines = isset( $payload['lines'] ) ? (array) $payload['lines'] : ( isset( $payload['items'] ) ? (array) $payload['items'] : array() );
+		$built     = self::build_refund_lines( $order, $raw_lines, $decimals );
+		if ( is_wp_error( $built ) ) {
+			return $built;
+		}
+		$line_items = $built['line_items'];
+		$amount     = $built['amount'];
+
 		if ( ! $line_items ) {
 			$amount = self::number( $payload['amount'] ?? 0 );
 		} else {
+			if ( isset( $payload['shipping'] ) && is_numeric( $payload['shipping'] ) && (float) $payload['shipping'] > 0 ) {
+				$amount += round( (float) $payload['shipping'], $decimals );
+			}
+			if ( isset( $payload['fees'] ) && is_numeric( $payload['fees'] ) && (float) $payload['fees'] > 0 ) {
+				$amount += round( (float) $payload['fees'], $decimals );
+			}
 			// Money already refunded by amount may have covered these items, and they still come back.
 			// The lines are scaled to what goes back, so the refunded tax and per-item totals match it.
 			$full   = $amount;
@@ -1517,26 +1722,73 @@ final class Orders {
 		$off_owed  = min( $amount, $owed );
 		$paid_back = round( $amount - $off_owed, $decimals );
 		$methods   = Settings::payment_methods();
-		$method    = isset( $payload['method'] ) ? sanitize_key( $payload['method'] ) : '';
-		if ( $paid_back > 0 && ! isset( $methods[ $method ] ) ) {
-			return new WP_Error( 'shoptill_refund_method', __( 'Choose how the money goes back.', 'shoptill' ), array( 'status' => 422 ) );
+		$resolved  = self::resolve_refund_payments( $order, $payload, $paid_back, $methods, $decimals );
+		if ( is_wp_error( $resolved ) ) {
+			return $resolved;
 		}
+		$legs     = $resolved['legs'];
+		$method   = $resolved['method'];
 		$register = Settings::register( isset( $payload['register_id'] ) ? Plugin::text( $payload['register_id'] ) : '' );
 		if ( ! $register ) {
 			return new WP_Error( 'shoptill_register', __( 'Unknown register.', 'shoptill' ), array( 'status' => 422 ) );
 		}
+
+		$cn_number = self::next_sequence( 'credit_note_' . $register['id'], 'CN-' );
+		if ( is_wp_error( $cn_number ) ) {
+			return $cn_number;
+		}
+
 		// Saved with the refund's first save, which WooCommerce makes well before its refund hooks, so a
 		// request that dies after it happens once and reports where it was made, and one that dies
 		// before it happens on the retry.
 		$meta     = array_filter(
 			array(
-				self::META_REQUEST   => isset( $payload['request_id'] ) ? sanitize_key( $payload['request_id'] ) : '',
-				self::META_OFF_OWED  => $off_owed > 0 ? $off_owed : null,
-				self::META_REFUND_BY => $paid_back > 0 ? $method : null,
-				self::META_REGISTER  => $register,
-				self::META_CASHIER   => get_current_user_id(),
+				self::META_REQUEST         => isset( $payload['request_id'] ) ? sanitize_key( $payload['request_id'] ) : '',
+				self::META_OFF_OWED        => $off_owed > 0 ? $off_owed : null,
+				self::META_REFUND_BY       => $paid_back > 0 ? $method : null,
+				self::META_REFUND_PAYMENTS => $legs ? $legs : null,
+				self::META_CREDIT_NOTE     => $cn_number,
+				self::META_REGISTER        => $register,
+				self::META_CASHIER         => get_current_user_id(),
 			)
 		);
+		$refund = self::create_refund_record(
+			$order,
+			$amount,
+			isset( $payload['reason'] ) ? sanitize_text_field( $payload['reason'] ) : '',
+			$line_items,
+			! empty( $payload['restock'] ),
+			$meta
+		);
+		if ( is_wp_error( $refund ) ) {
+			return $refund;
+		}
+
+		if ( $off_owed > 0 ) {
+			/* translators: %s: amount */
+			$order->add_order_note( sprintf( __( '%s of the refund came off what the customer owed.', 'shoptill' ), wc_price( $off_owed ) ) );
+		}
+		if ( $paid_back > 0 ) {
+			$label = 'split' === $method
+				? implode(
+					', ',
+					array_map(
+						static function ( $l ) use ( $decimals ) {
+							return $l['label'] . ' ' . wc_format_decimal( $l['amount'], $decimals );
+						},
+						$legs
+					)
+				)
+				: $methods[ $method ];
+			/* translators: 1: amount, 2: payment method */
+			$order->add_order_note( sprintf( __( 'Refunded %1$s at the till by %2$s.', 'shoptill' ), wc_price( $paid_back ), $label ) );
+		}
+
+		self::settle_if_cleared( wc_get_order( $order->get_id() ) );
+		return $refund;
+	}
+
+	private static function create_refund_record( WC_Order $order, $amount, $reason, array $line_items, $restock, array $meta ) {
 		$order_id = $order->get_id();
 		$tag      = static function ( $refund ) use ( $meta, $order_id ) {
 			if ( ! $refund->get_id() && $refund->get_parent_id() === $order_id ) {
@@ -1547,33 +1799,245 @@ final class Orders {
 		};
 		add_action( 'woocommerce_before_order_refund_object_save', $tag );
 		try {
-			$refund = wc_create_refund(
+			return wc_create_refund(
 				array(
-					'order_id'       => $order->get_id(),
+					'order_id'       => $order_id,
 					'amount'         => $amount,
-					'reason'         => isset( $payload['reason'] ) ? sanitize_text_field( $payload['reason'] ) : '',
+					'reason'         => $reason,
 					'line_items'     => $line_items,
 					'refund_payment' => false,
-					'restock_items'  => ! empty( $payload['restock'] ),
+					'restock_items'  => (bool) $restock,
 				)
 			);
 		} finally {
 			remove_action( 'woocommerce_before_order_refund_object_save', $tag );
 		}
-		if ( is_wp_error( $refund ) ) {
-			return $refund;
+	}
+
+	/**
+	 * Atomic item return + replacement order under per-order and sorted per-SKU locks (never global shoptill_stock).
+	 */
+	public static function exchange_order( $order_id, array $payload ) {
+		$order_id     = (int) $order_id;
+		$return_items = isset( $payload['return_items'] ) ? (array) $payload['return_items'] : array();
+		$new_lines    = isset( $payload['new_lines'] ) ? (array) $payload['new_lines'] : array();
+		if ( ! $return_items || ! $new_lines ) {
+			return new WP_Error( 'shoptill_exchange', __( 'An exchange needs returned items and replacement items.', 'shoptill' ), array( 'status' => 422 ) );
+		}
+		$client_id = isset( $payload['client_id'] ) ? sanitize_text_field( $payload['client_id'] ) : '';
+		if ( '' !== $client_id && ! preg_match( '/^[A-Za-z0-9-]{8,64}$/', $client_id ) ) {
+			return new WP_Error( 'shoptill_client_id', __( 'Missing or malformed client_id.', 'shoptill' ), array( 'status' => 400 ) );
 		}
 
-		if ( $off_owed > 0 ) {
-			/* translators: %s: amount */
-			$order->add_order_note( sprintf( __( '%s of the refund came off what the customer owed.', 'shoptill' ), wc_price( $off_owed ) ) );
+		$locks              = array( 'shoptill_order_' . $order_id );
+		$locked_product_ids = array();
+		if ( '' !== $client_id ) {
+			$locks[] = 'client_' . md5( 'ex_' . $client_id );
 		}
-		if ( $paid_back > 0 ) {
-			/* translators: 1: amount, 2: payment method */
-			$order->add_order_note( sprintf( __( 'Refunded %1$s at the till by %2$s.', 'shoptill' ), wc_price( $paid_back ), $methods[ $method ] ) );
+		if ( ! Settings::flag( 'allow_oversell', 'yes' ) ) {
+			foreach ( $new_lines as $line ) {
+				if ( is_array( $line ) && ! empty( $line['product_id'] ) ) {
+					$pid                  = (int) $line['product_id'];
+					$prod                 = wc_get_product( $pid );
+					$sid                  = $prod ? ( $prod->managing_stock() ? $prod->get_stock_managed_by_id() : $prod->get_id() ) : $pid;
+					$locks[]              = 'stock_' . $sid;
+					$locked_product_ids[] = $pid;
+					$locked_product_ids[] = $sid;
+				}
+			}
 		}
+		$locked_product_ids = array_values( array_unique( array_filter( $locked_product_ids ) ) );
 
-		self::settle_if_cleared( wc_get_order( $order->get_id() ) );
-		return $refund;
+		return Locks::with_keys(
+			$locks,
+			static function () use ( $order_id, $payload, $return_items, $new_lines, $client_id, $locked_product_ids ) {
+				foreach ( $locked_product_ids as $pid ) {
+					Catalog::clear_product_cache_id( $pid );
+				}
+				$order = wc_get_order( $order_id );
+				if ( ! $order instanceof WC_Order || $order->has_status( 'trash' ) || ( ! Plugin::is_pos_order( $order ) && ! current_user_can( 'edit_shop_orders' ) ) ) {
+					return new WP_Error( 'shoptill_not_found', __( 'Order not found.', 'shoptill' ), array( 'status' => 404 ) );
+				}
+				if ( '' !== $client_id ) {
+					$existing_row = self::find_idempotency( 'ex_' . $client_id );
+					if ( $existing_row && ! empty( $existing_row['order_id'] ) ) {
+						$rep = wc_get_order( (int) $existing_row['order_id'] );
+						if ( $rep instanceof WC_Order ) {
+							$ref_id = (int) $rep->get_meta( '_shoptill_exchange_refund_id' );
+							$ref    = $ref_id ? wc_get_order( $ref_id ) : null;
+							return array(
+								'refund'      => $ref instanceof WC_Order_Refund ? array(
+									'id'                 => $ref->get_id(),
+									'order_id'           => $order->get_id(),
+									'amount'             => (float) $ref->get_amount(),
+									'reason'             => $ref->get_reason(),
+									'credit_note_number' => (string) $ref->get_meta( self::META_CREDIT_NOTE ),
+								) : null,
+								'order'       => Rest::order_payload( $rep ),
+								'net_due'     => (float) $rep->get_meta( '_shoptill_exchange_net_due' ),
+								'credit_note' => $ref instanceof WC_Order_Refund ? self::credit_note_payload( $ref, $order ) : null,
+							);
+						}
+					}
+				}
+
+				$reg_id   = isset( $payload['register_id'] ) ? Plugin::text( $payload['register_id'] ) : ( $order->get_meta( self::META_REGISTER )['id'] ?? '' );
+				$register = Settings::register( $reg_id );
+				if ( ! $register ) {
+					return new WP_Error( 'shoptill_register', __( 'Unknown register.', 'shoptill' ), array( 'status' => 422 ) );
+				}
+
+				$decimals = wc_get_price_decimals();
+				$built    = self::build_refund_lines( $order, $return_items, $decimals );
+				if ( is_wp_error( $built ) ) {
+					return $built;
+				}
+				$line_items   = $built['line_items'];
+				$return_total = round( min( $built['amount'], (float) $order->get_remaining_refund_amount() ), $decimals );
+				if ( $return_total < 0 ) {
+					return new WP_Error( 'shoptill_refund_amount', __( 'Invalid exchange return total.', 'shoptill' ), array( 'status' => 422 ) );
+				}
+
+				$problems     = array();
+				$needs_review = false;
+				$cashier_id   = get_current_user_id();
+				$items        = self::build_items( $new_lines, false, $problems, $needs_review, $cashier_id );
+				if ( is_wp_error( $items ) ) {
+					return $items;
+				}
+
+				$new_order = new WC_Order();
+				$new_order->set_created_via( Plugin::SOURCE );
+				$new_order->set_prices_include_tax( wc_prices_include_tax() );
+				$new_order->set_currency( get_woocommerce_currency() );
+				$cust_id  = isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : $order->get_customer_id();
+				$customer = self::set_customer( $new_order, $cust_id );
+				$exempt   = self::resolve_tax_exempt( $payload, $customer, $cashier_id, false, $problems, $needs_review );
+				if ( is_wp_error( $exempt ) ) {
+					return $exempt;
+				}
+				$is_exempt = $exempt['exempt'];
+				if ( $is_exempt ) {
+					$new_order->update_meta_data( 'is_vat_exempt', 'yes' );
+				}
+				foreach ( $items as $item ) {
+					$new_order->add_item( $item );
+				}
+				$new_order->calculate_totals( true );
+				self::apply_line_discounts( $new_order, $items, $new_lines );
+				$new_order->calculate_totals( true );
+				if ( ! $is_exempt ) {
+					self::keep_shelf_prices( $new_order );
+				}
+				$new_total      = (float) $new_order->get_total();
+				$net_due        = round( $new_total - $return_total, $decimals );
+				$credit_applied = round( min( $return_total, $new_total ), $decimals );
+				$tol            = self::tolerance( $new_order );
+				$payments       = self::sanitize_payments( isset( $payload['payments'] ) ? (array) $payload['payments'] : array() );
+				if ( is_wp_error( $payments ) ) {
+					self::discard( $new_order );
+					return $payments;
+				}
+				$paid = array_sum( wp_list_pluck( $payments, 'amount' ) );
+				if ( $net_due > $tol && $paid + $tol < $net_due ) {
+					self::discard( $new_order );
+					return new WP_Error( 'shoptill_underpaid', __( 'Payments do not cover the exchange balance.', 'shoptill' ), array( 'status' => 422, 'total' => $net_due ) );
+				}
+				if ( $net_due >= -$tol && $paid > max( 0.0, $net_due ) + $tol ) {
+					self::discard( $new_order );
+					return new WP_Error( 'shoptill_overpaid', __( 'Payments exceed the exchange balance.', 'shoptill' ), array( 'status' => 422 ) );
+				}
+
+				$refund_back = $net_due < -$tol ? round( -$net_due, $decimals ) : 0.0;
+				$methods     = Settings::payment_methods();
+				$ref_legs    = array();
+				$ref_method  = '';
+				if ( $refund_back > 0 ) {
+					$ref_payload = $payload;
+					if ( empty( $ref_payload['method'] ) && empty( $ref_payload['payments'] ) && empty( $ref_payload['refund_payments'] ) ) {
+						$ref_payload['method'] = 'cash';
+					}
+					$resolved = self::resolve_refund_payments( $order, $ref_payload, $refund_back, $methods, $decimals );
+					if ( is_wp_error( $resolved ) ) {
+						self::discard( $new_order );
+						return $resolved;
+					}
+					$ref_legs   = $resolved['legs'];
+					$ref_method = $resolved['method'];
+				}
+
+				$cn_number = self::next_sequence( 'credit_note_' . $register['id'], 'CN-' );
+				if ( is_wp_error( $cn_number ) ) {
+					self::discard( $new_order );
+					return $cn_number;
+				}
+				$restock = true;
+				foreach ( $return_items as $ri ) {
+					if ( is_array( $ri ) && array_key_exists( 'restock', $ri ) && ! $ri['restock'] ) {
+						$restock = false;
+						break;
+					}
+				}
+				$reason = isset( $payload['reason'] ) && '' !== trim( (string) $payload['reason'] )
+					? sanitize_text_field( $payload['reason'] )
+					: __( 'Exchange at the till', 'shoptill' );
+				$ref_meta = array_filter(
+					array(
+						self::META_REGISTER        => $register,
+						self::META_CASHIER         => $cashier_id,
+						self::META_CREDIT_NOTE     => $cn_number,
+						self::META_EXCHANGE_CREDIT => $credit_applied > 0 ? $credit_applied : null,
+						self::META_REFUND_BY       => $refund_back > 0 ? $ref_method : null,
+						self::META_REFUND_PAYMENTS => $ref_legs ? $ref_legs : null,
+					)
+				);
+				$refund = self::create_refund_record( $order, $return_total, $reason, $line_items, $restock, $ref_meta );
+				if ( is_wp_error( $refund ) ) {
+					self::discard( $new_order );
+					return $refund;
+				}
+
+				$new_order->update_meta_data( self::META_REGISTER, $register );
+				$new_order->update_meta_data( self::META_CASHIER, $cashier_id );
+				$new_order->update_meta_data( self::META_EXCHANGE_CREDIT, $credit_applied );
+				$new_order->update_meta_data( self::META_EXCHANGED_FROM, $order->get_id() );
+				$new_order->update_meta_data( '_shoptill_exchange_refund_id', $refund->get_id() );
+				$new_order->update_meta_data( '_shoptill_exchange_net_due', $net_due );
+				if ( '' !== $client_id ) {
+					$new_order->update_meta_data( self::META_CLIENT_ID, 'ex_' . $client_id );
+				}
+				self::set_payments( $new_order, $payments );
+				$new_order->set_date_paid( time() );
+				$new_order->set_status(
+					self::paid_status( $new_order ),
+					/* translators: %s: original order number */
+					sprintf( __( 'Exchange from order #%s.', 'shoptill' ), $order->get_order_number() )
+				);
+				$new_order->save();
+				Costs::stamp_items( $new_order );
+
+				$order->update_meta_data( self::META_EXCHANGED_TO, $new_order->get_id() );
+				/* translators: %s: replacement order number */
+				$order->add_order_note( sprintf( __( 'Exchanged to order #%s.', 'shoptill' ), $new_order->get_order_number() ) );
+				$order->save();
+
+				if ( '' !== $client_id ) {
+					self::record_idempotency( 'ex_' . $client_id, $new_order->get_id(), 'done' );
+				}
+
+				return array(
+					'refund'      => array(
+						'id'                 => $refund->get_id(),
+						'order_id'           => $order->get_id(),
+						'amount'             => (float) $refund->get_amount(),
+						'reason'             => $refund->get_reason(),
+						'credit_note_number' => $cn_number,
+					),
+					'order'       => Rest::order_payload( wc_get_order( $new_order->get_id() ) ),
+					'net_due'     => $net_due,
+					'credit_note' => self::credit_note_payload( $refund, $order ),
+				);
+			}
+		);
 	}
 }

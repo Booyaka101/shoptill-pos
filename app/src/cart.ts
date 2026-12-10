@@ -1,4 +1,5 @@
 import { calculate, distributeDiscount, phpRound, type TaxConfig, type Totals } from './totals';
+import { applyCashRounding, type CashRoundingMode } from './money';
 import type { Customer, Payment, Product, ShipTo } from './api';
 
 export interface TaxExempt {
@@ -127,6 +128,10 @@ export function totals(cart: Cart, tax: TaxConfig): Totals {
     charge,
     !!cart.taxExempt?.exempt,
   );
+}
+
+export function cashRoundedTotal(total: number, cashRounding: 'none' | '5c' | undefined, mode: CashRoundingMode = 'half_up') {
+  return applyCashRounding(total, cashRounding, mode);
 }
 
 /** Cart lines in the shape POST /orders and /orders/preview take. */

@@ -29,6 +29,7 @@ call_user_func(
 
 		delete_post_meta_by_key( ShopTill\Catalog::META_HIDDEN );
 		delete_post_meta_by_key( ShopTill\Catalog::META_VARIABLE_PRICE );
+		delete_metadata( 'user', 0, ShopTill\Auth::META_PIN_HASH, '', true );
 
 		$caps = array(
 			ShopTill\Plugin::CAP_USE,

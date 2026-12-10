@@ -4,7 +4,9 @@
  * so they persist on the device and survive sign-ins.
  */
 import { signal, effect } from '@preact/signals';
+import { setScannerLayout, type ScannerLayout } from './barcode';
 import { getKv, setKv } from './db';
+import { setActiveTransport, type CutterMode, type DrawerPin, type EscPosCodepage, type PrintRenderMode, type PrintTransportId } from './print';
 
 export type Accent = 'cyan' | 'violet' | 'magenta' | 'amber' | 'blue';
 export const ACCENTS: Accent[] = ['cyan', 'violet', 'magenta', 'amber', 'blue'];
@@ -25,6 +27,17 @@ export const haptics = signal(true);
 /** The sale panel's width in px, dragged by the cashier. Null is the 400px default. */
 export const cartWidth = signal<number | null>(null);
 
+// -- Printer and scanner preferences (per device) --
+export const printTransport = signal<PrintTransportId>('webusb');
+export const printEndpoint = signal<string>('');
+export const printRenderMode = signal<PrintRenderMode>('text');
+export const printCodepage = signal<EscPosCodepage>('cp437');
+export const printDrawerPin = signal<DrawerPin>('pin2');
+export const printCutter = signal<CutterMode>('partial');
+export const printFeedLines = signal<number>(3);
+export const autoPrint = signal<boolean>(false);
+export const scannerLayout = signal<ScannerLayout>('auto');
+
 export function startPrefs() {
   // Restore first: the effects below must not write the defaults over a
   // device's saved choices before IndexedDB has answered.
@@ -38,7 +51,16 @@ export function startPrefs() {
     getKv<boolean>('solid'),
     getKv<boolean>('haptics'),
     getKv<number | null>('cartWidth'),
-  ]).then(([a, custom, d, s, t, b, o, h, w]) => {
+    getKv<PrintTransportId>('printTransport'),
+    getKv<string>('printEndpoint'),
+    getKv<PrintRenderMode>('printRenderMode'),
+    getKv<EscPosCodepage>('printCodepage'),
+    getKv<DrawerPin>('printDrawerPin'),
+    getKv<CutterMode>('printCutter'),
+    getKv<number>('printFeedLines'),
+    getKv<boolean>('autoPrint'),
+    getKv<ScannerLayout>('scannerLayout'),
+  ]).then(([a, custom, d, s, t, b, o, h, w, pt, pe, prm, pcp, pdp, pcut, pfl, ap, sl]) => {
     if (a) accent.value = a;
     if (typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom)) accentCustom.value = custom;
     if (d) density.value = d;
@@ -49,6 +71,21 @@ export function startPrefs() {
     if (h !== undefined) haptics.value = h;
     // A window smaller than when the width was chosen gives the products their room back without inverting below 320px.
     if (typeof w === 'number') cartWidth.value = Math.round(Math.min(Math.max(w, 320), Math.max(320, window.innerWidth - 340)));
+    if (pt) {
+      printTransport.value = pt;
+      setActiveTransport(pt);
+    }
+    if (typeof pe === 'string') printEndpoint.value = pe;
+    if (prm) printRenderMode.value = prm;
+    if (pcp) printCodepage.value = pcp;
+    if (pdp) printDrawerPin.value = pdp;
+    if (pcut) printCutter.value = pcut;
+    if (typeof pfl === 'number') printFeedLines.value = pfl;
+    if (ap !== undefined) autoPrint.value = ap;
+    if (sl) {
+      scannerLayout.value = sl;
+      setScannerLayout(sl);
+    }
     restored = true;
   });
 
@@ -86,6 +123,35 @@ export function startPrefs() {
     // The empty string clears the inline property, so the stylesheet default answers.
     document.documentElement.style.setProperty('--cart-w', w ? `${w}px` : '');
     if (restored) void setKv('cartWidth', w);
+  });
+  effect(() => {
+    setActiveTransport(printTransport.value);
+    if (restored) void setKv('printTransport', printTransport.value);
+  });
+  effect(() => {
+    if (restored) void setKv('printEndpoint', printEndpoint.value);
+  });
+  effect(() => {
+    if (restored) void setKv('printRenderMode', printRenderMode.value);
+  });
+  effect(() => {
+    if (restored) void setKv('printCodepage', printCodepage.value);
+  });
+  effect(() => {
+    if (restored) void setKv('printDrawerPin', printDrawerPin.value);
+  });
+  effect(() => {
+    if (restored) void setKv('printCutter', printCutter.value);
+  });
+  effect(() => {
+    if (restored) void setKv('printFeedLines', printFeedLines.value);
+  });
+  effect(() => {
+    if (restored) void setKv('autoPrint', autoPrint.value);
+  });
+  effect(() => {
+    setScannerLayout(scannerLayout.value);
+    if (restored) void setKv('scannerLayout', scannerLayout.value);
   });
 }
 

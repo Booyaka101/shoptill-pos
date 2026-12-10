@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type Address, type Customer, type CustomerProfile, type OrderSummary, type ShipTo } from '../api';
 import { db } from '../db';
+import { hasCjk, normalizeSearch, t, tn } from '../i18n';
 import { money } from '../money';
 import { boot, cart, online, queue } from '../state';
 import { shopDate } from '../time';
@@ -21,9 +22,16 @@ export function addressLines(a: Partial<ShipTo>) {
 
 /** Customers used on this till before, so a regular can still be picked offline. */
 async function searchCached(q: string) {
-  const needle = q.toLowerCase();
+  const needle = normalizeSearch(q);
+  const digits = q.replace(/[^\d+]/g, '');
   const all = await (await db()).getAll('customers');
-  return all.filter((c) => [label(c), c.company ?? '', c.tax_id ?? '', c.email, c.phone].some((v) => v.toLowerCase().includes(needle))).slice(0, 20);
+  return all
+    .filter((c) => {
+      if ([label(c), c.company ?? '', c.tax_id ?? '', c.email].some((v) => normalizeSearch(v).includes(needle))) return true;
+      if (digits.length >= 2 && c.phone.replace(/[^\d+]/g, '').includes(digits)) return true;
+      return c.phone.toLowerCase().includes(q.trim().toLowerCase());
+    })
+    .slice(0, 20);
 }
 
 /** Where a delivery to a customer goes, until the cashier changes it. */
@@ -254,7 +262,7 @@ function CustomerDetail({ customer, onClose }: { customer: Customer; onClose: ()
       )}
       {profile && (
         <p>
-          {profile.order_count} order{profile.order_count === 1 ? '' : 's'}, {money(profile.total_spent)} spent in all.
+          {tn('{count} order', '{count} orders', profile.order_count)}, {t('{amount} spent in all.', { amount: money(profile.total_spent) })}
         </p>
       )}
       <ul class="order-list">
@@ -271,7 +279,7 @@ function CustomerDetail({ customer, onClose }: { customer: Customer; onClose: ()
       </ul>
       {unsynced.length > 0 && (
         <p class="muted small">
-          {unsynced.length} sale{unsynced.length === 1 ? '' : 's'} on this till still to sync, {money(unsynced.reduce((s, q) => s + q.receipt.total, 0))} in all.
+          {tn('{count} sale on this till still to sync', '{count} sales on this till still to sync', unsynced.length)}, {t('{amount} in all.', { amount: money(unsynced.reduce((s, q) => s + q.receipt.total, 0)) })}
         </p>
       )}
       {open !== null && <OrderDetail id={open} onClose={() => (setOpen(null), load(), void pollToPack().catch(() => {}))} />}
@@ -286,9 +294,10 @@ export function CustomerPicker({ onClose }: { onClose: () => void }) {
   const [creating, setCreating] = useState(false);
   const [viewing, setViewing] = useState(false);
   const current = cart.value.customer;
+  const minLen = hasCjk(q.trim()) ? 1 : 2;
 
   useEffect(() => {
-    if (q.trim().length < 2) {
+    if (q.trim().length < minLen) {
       setResults([]);
       return;
     }
@@ -307,27 +316,27 @@ export function CustomerPicker({ onClose }: { onClose: () => void }) {
       clearTimeout(timer);
       setBusy(false);
     };
-  }, [q]);
+  }, [q, minLen]);
 
   if (creating) {
     return (
-      <Modal key="new" title="New customer" onClose={onClose}>
-        {online.value ? <CreateCustomer initial={q} onDone={onClose} /> : <p class="muted">Creating a customer needs a connection.</p>}
+      <Modal key="new" title={t('New customer')} onClose={onClose}>
+        {online.value ? <CreateCustomer initial={q} onDone={onClose} /> : <p class="muted">{t('Creating a customer needs a connection.')}</p>}
       </Modal>
     );
   }
   if (viewing && current) return <CustomerDetail key="detail" customer={current} onClose={() => setViewing(false)} />;
 
   return (
-    <Modal title="Customer" onClose={onClose}>
+    <Modal title={t('Customer')} onClose={onClose}>
       {current && (
         <div class="row-button">
           <span class="grow">
             <strong>{label(current)}</strong> <span class="muted">{current.email}</span>
-            {current.is_vat_exempt && <span class="badge">Tax exempt</span>}
+            {current.is_vat_exempt && <span class="badge">{t('Tax exempt')}</span>}
           </span>
           <button class="link" onClick={() => setViewing(true)}>
-            Details
+            {t('Details')}
           </button>
           <button
             class="link"
@@ -336,15 +345,15 @@ export function CustomerPicker({ onClose }: { onClose: () => void }) {
               onClose();
             }}
           >
-            Remove
+            {t('Remove')}
           </button>
         </div>
       )}
       <div class="search-bar">
-        <input type="search" value={q} onInput={(e) => setQ(e.currentTarget.value)} placeholder="Name, email or phone" autofocus aria-label="Search customers" data-scan />
+        <input type="search" value={q} onInput={(e) => setQ(e.currentTarget.value)} placeholder={t('Name, email or phone')} autofocus aria-label={t('Search customers')} data-scan />
         {busy && <Spinner />}
       </div>
-      {!online.value && <p class="muted small">Offline: searching customers used on this till.</p>}
+      {!online.value && <p class="muted small">{t('Offline: searching customers used on this till.')}</p>}
       <div class="variation-list">
         {results.map((c) => (
           <button
@@ -357,14 +366,14 @@ export function CustomerPicker({ onClose }: { onClose: () => void }) {
           >
             <strong>
               {label(c)}
-              {c.is_vat_exempt && <span class="badge">Tax exempt</span>}
+              {c.is_vat_exempt && <span class="badge">{t('Tax exempt')}</span>}
             </strong>
             <span class="muted small">{[c.company, c.email, c.phone, c.tax_id].filter(Boolean).join(' · ')}</span>
           </button>
         ))}
-        {q.trim().length >= 2 && !busy && results.length === 0 && <p class="muted">No customers found.</p>}
+        {q.trim().length >= minLen && !busy && results.length === 0 && <p class="muted">{t('No customers found.')}</p>}
       </div>
-      <button onClick={() => setCreating(true)}>+ New customer</button>
+      <button onClick={() => setCreating(true)}>{t('+ New customer')}</button>
     </Modal>
   );
 }

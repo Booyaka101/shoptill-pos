@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Currency } from '../../src/api';
-import { formatDecimal, getCurrency, money, parseAmount, parseDecimal, quickCash, round, setCurrency } from '../../src/money';
+import { applyCashRounding, formatDecimal, getCurrency, money, parseAmount, parseDecimal, quickCash, round, roundCash5c, setCurrency } from '../../src/money';
 
 const usd: Currency = { code: 'USD', symbol: '$', position: 'left', decimals: 2, decimal_separator: '.', thousand_separator: ',' };
 const eur: Currency = { code: 'EUR', symbol: '€', position: 'right_space', decimals: 2, decimal_separator: ',', thousand_separator: '.' };
@@ -176,5 +176,33 @@ describe('round', () => {
     expect(round(1.005)).toBe(1.01);
     setCurrency(jpy);
     expect(round(12.5)).toBe(13);
+  });
+});
+
+describe('roundCash5c & applyCashRounding', () => {
+  it('rounds boundary values to nearest 5 cents across half_up, half_even, down, and up', () => {
+    expect(roundCash5c(10.0)).toBe(10);
+    expect(roundCash5c(10.05)).toBe(10.05);
+    expect(roundCash5c(4.52)).toBe(4.5);
+    expect(roundCash5c(4.53)).toBe(4.55);
+
+    // Midpoint 4.525 (90.5 units of 0.05): half_up -> 4.55, half_even -> 4.50 (floor 90 is even).
+    expect(roundCash5c(4.525, 'half_up')).toBe(4.55);
+    expect(roundCash5c(4.525, 'half_even')).toBe(4.5);
+    // Midpoint 4.575 (91.5 units): half_even -> 4.60 (92 is even).
+    expect(roundCash5c(4.575, 'half_even')).toBe(4.6);
+
+    expect(roundCash5c(4.54, 'down')).toBe(4.5);
+    expect(roundCash5c(4.51, 'up')).toBe(4.55);
+    expect(roundCash5c(-4.52)).toBe(-4.5);
+    expect(roundCash5c(0)).toBe(0);
+  });
+
+  it('returns unrounded cashDue with zero roundingDiff when disabled or non-positive', () => {
+    expect(applyCashRounding(4.52, 'none')).toEqual({ cashDue: 4.52, roundingDiff: 0 });
+    expect(applyCashRounding(4.52, undefined)).toEqual({ cashDue: 4.52, roundingDiff: 0 });
+    expect(applyCashRounding(0, '5c')).toEqual({ cashDue: 0, roundingDiff: 0 });
+    expect(applyCashRounding(4.52, '5c')).toEqual({ cashDue: 4.5, roundingDiff: -0.02 });
+    expect(applyCashRounding(4.53, '5c')).toEqual({ cashDue: 4.55, roundingDiff: 0.02 });
   });
 });

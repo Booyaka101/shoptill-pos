@@ -230,6 +230,17 @@ final class Settings {
 			'type'    => 'checkbox',
 			'default' => 'yes',
 		),
+		array(
+			'title'   => __( 'Cash rounding', 'shoptill' ),
+			'desc'    => __( 'Round cash payments to the nearest 5 cents (0.05) for currencies without 1-cent coins.', 'shoptill' ),
+			'id'      => 'shoptill_cash_rounding',
+			'type'    => 'select',
+			'default' => 'none',
+			'options' => array(
+				'none' => __( 'None', 'shoptill' ),
+				'5c'   => __( 'Nearest 5 cents (0.05)', 'shoptill' ),
+			),
+		),
 			array(
 				'type' => 'sectionend',
 				'id'   => 'shoptill_orders',
@@ -374,6 +385,10 @@ final class Settings {
 
 	public static function flag( $name, $default = 'no' ) {
 		return 'yes' === get_option( 'shoptill_' . $name, $default );
+	}
+
+	public static function cash_rounding() {
+		return '5c' === get_option( 'shoptill_cash_rounding', 'none' ) ? '5c' : 'none';
 	}
 
 	/**

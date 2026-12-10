@@ -51,14 +51,25 @@ final class Rest {
 		};
 
 		$routes = array(
-			'/auth/login'              => array( WP_REST_Server::CREATABLE, array( Auth::class, 'login' ), '__return_true' ),
-			'/auth/probe'              => array( WP_REST_Server::READABLE, array( Auth::class, 'probe' ), '__return_true' ),
-			'/auth/rotate'             => array( WP_REST_Server::CREATABLE, array( Auth::class, 'rotate' ), $can_use ),
-			'/auth/logout'             => array( WP_REST_Server::CREATABLE, array( Auth::class, 'logout' ), $can_use ),
-			'/bootstrap'               => array( WP_REST_Server::READABLE, array( __CLASS__, 'bootstrap' ), $can_use ),
-			'/products'                => array( WP_REST_Server::READABLE, array( __CLASS__, 'products' ), $can_use ),
-			'/products/ids'            => array( WP_REST_Server::READABLE, array( Catalog::class, 'product_ids' ), $can_use ),
-			'/products/(?P<id>\d+)'      => array(
+			'/auth/login'                   => array( WP_REST_Server::CREATABLE, array( Auth::class, 'login' ), '__return_true' ),
+			'/auth/probe'                   => array( WP_REST_Server::READABLE, array( Auth::class, 'probe' ), '__return_true' ),
+			'/auth/rotate'                  => array( WP_REST_Server::CREATABLE, array( Auth::class, 'rotate' ), $can_use ),
+			'/auth/pin'                     => array( WP_REST_Server::CREATABLE, array( Auth::class, 'set_pin' ), $can_use ),
+			'/auth/pin-switch'              => array( WP_REST_Server::CREATABLE, array( Auth::class, 'pin_switch' ), $can_use ),
+			'/auth/logout'                  => array( WP_REST_Server::CREATABLE, array( Auth::class, 'logout' ), $can_use ),
+			'/bootstrap'                    => array( WP_REST_Server::READABLE, array( __CLASS__, 'bootstrap' ), $can_use ),
+			'/products'                     => array(
+				array( WP_REST_Server::READABLE, array( __CLASS__, 'products' ), $can_use ),
+				array(
+					WP_REST_Server::CREATABLE,
+					array( __CLASS__, 'create_product' ),
+					static function () {
+						return current_user_can( Plugin::CAP_USE ) && current_user_can( 'edit_products' ) && current_user_can( 'publish_products' );
+					},
+				),
+			),
+			'/products/ids'                 => array( WP_REST_Server::READABLE, array( Catalog::class, 'product_ids' ), $can_use ),
+			'/products/(?P<id>\d+)'         => array(
 				WP_REST_Server::CREATABLE,
 				array( __CLASS__, 'update_product' ),
 				static function ( WP_REST_Request $request ) {
@@ -68,30 +79,38 @@ final class Rest {
 					return current_user_can( Plugin::CAP_USE ) && current_user_can( 'edit_product', $id );
 				},
 			),
-			'/stock'                   => array( WP_REST_Server::READABLE, array( Catalog::class, 'stock' ), $can_use ),
-			'/customers'               => array(
+			'/stock'                        => array( WP_REST_Server::READABLE, array( __CLASS__, 'stock' ), $can_use ),
+			'/catalog/tombstones'           => array( WP_REST_Server::READABLE, array( __CLASS__, 'tombstones' ), $can_use ),
+			'/customers'                    => array(
 				array( WP_REST_Server::READABLE, array( __CLASS__, 'customers' ), $can_use ),
 				array( WP_REST_Server::CREATABLE, array( __CLASS__, 'create_customer' ), $can_use ),
 			),
-			'/customers/(?P<id>\d+)'     => array(
+			'/customers/(?P<id>\d+)'        => array(
 				array( WP_REST_Server::READABLE, array( __CLASS__, 'customer_profile' ), $can_use ),
 				array( WP_REST_Server::CREATABLE, array( __CLASS__, 'update_customer' ), $can_use ),
 			),
-			'/orders/preview'          => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'preview_order' ), $can_use ),
-			'/orders'                  => array(
+			'/orders/preview'               => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'preview_order' ), $can_use ),
+			'/orders/pack-counts'           => array( WP_REST_Server::READABLE, array( __CLASS__, 'pack_counts' ), $can_use ),
+			'/orders'                       => array(
 				array( WP_REST_Server::READABLE, array( __CLASS__, 'orders' ), $can_use ),
 				array( WP_REST_Server::CREATABLE, array( __CLASS__, 'create_order' ), $can_use ),
 			),
-			'/orders/(?P<id>\d+)'        => array( WP_REST_Server::READABLE, array( __CLASS__, 'order' ), $can_use ),
-			'/orders/(?P<id>\d+)/refund' => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'refund_order' ), $can_refund ),
-			'/orders/(?P<id>\d+)/email'  => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'email_receipt' ), $can_use ),
-			'/orders/(?P<id>\d+)/pay'    => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'pay_order' ), $can_use ),
+			'/orders/(?P<id>\d+)'           => array( WP_REST_Server::READABLE, array( __CLASS__, 'order' ), $can_use ),
+			'/orders/(?P<id>\d+)/refund'    => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'refund_order' ), $can_refund ),
+			'/orders/(?P<id>\d+)/exchange'  => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'exchange_order' ), $can_use ),
+			'/orders/(?P<id>\d+)/email'     => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'email_receipt' ), $can_use ),
+			'/orders/(?P<id>\d+)/pay'       => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'pay_order' ), $can_use ),
 			// A cashier only finds till sales, and of those only one handed over later can change status.
-			'/orders/(?P<id>\d+)/status' => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'order_status' ), $can_use ),
-			'/orders/(?P<id>\d+)/note'   => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'order_note' ), $can_use ),
-			'/reports/summary'         => array( WP_REST_Server::READABLE, array( Reports::class, 'summary' ), $can_use ),
-			'/reports/close'           => array( WP_REST_Server::CREATABLE, array( Reports::class, 'close' ), $can_use ),
-			'/reports/cash'            => array( WP_REST_Server::CREATABLE, array( Reports::class, 'move_cash' ), $can_use ),
+			'/orders/(?P<id>\d+)/status'    => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'order_status' ), $can_use ),
+			'/orders/(?P<id>\d+)/note'      => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'order_note' ), $can_use ),
+			'/reports/summary'              => array( WP_REST_Server::READABLE, array( Reports::class, 'summary' ), $can_use ),
+			'/reports/close'                => array( WP_REST_Server::CREATABLE, array( Reports::class, 'close' ), $can_use ),
+			'/reports/cash'                 => array( WP_REST_Server::CREATABLE, array( Reports::class, 'move_cash' ), $can_use ),
+			'/shifts/current'               => array( WP_REST_Server::READABLE, array( Shifts::class, 'current' ), $can_use ),
+			'/shifts/open'                  => array( WP_REST_Server::CREATABLE, array( Shifts::class, 'open' ), $can_use ),
+			'/shifts/(?P<id>\d+)/cash-move' => array( WP_REST_Server::CREATABLE, array( Shifts::class, 'cash_move' ), $can_use ),
+			'/shifts/(?P<id>\d+)/close'     => array( WP_REST_Server::CREATABLE, array( Shifts::class, 'close' ), $can_use ),
+			'/shifts'                       => array( WP_REST_Server::READABLE, array( Shifts::class, 'list_shifts' ), $can_use ),
 		);
 
 		foreach ( $routes as $path => $handlers ) {
@@ -128,6 +147,7 @@ final class Rest {
 			}
 		}
 		$may_price = current_user_can( 'edit_products' ) || Settings::flag( 'cashier_prices' );
+		$locale    = determine_locale();
 
 		return array(
 			'user'              => Auth::user_payload( wp_get_current_user() ),
@@ -143,6 +163,9 @@ final class Rest {
 				'change_prices' => $may_price,
 			),
 			'tips'              => Settings::flag( 'tips' ),
+			'cash_rounding'     => Settings::cash_rounding(),
+			'default_low_stock' => (float) get_option( 'woocommerce_notify_low_stock_amount', 2 ),
+			'active_shift'      => Shifts::current_for_request(),
 			'tax'               => Catalog::tax_config(),
 			'countries'         => $countries,
 			'states'            => $states,
@@ -159,6 +182,10 @@ final class Rest {
 				'decimal_separator'  => $decode( wc_get_price_decimal_separator() ),
 				'thousand_separator' => $decode( wc_get_price_thousand_separator() ),
 			),
+			'locale'            => $locale,
+			'bcp47'             => str_replace( '_', '-', $locale ),
+			'rtl'               => is_rtl(),
+			'i18n'              => I18n::pwa_messages(),
 			'server_time'       => time(),
 			'version'           => SHOPTILL_VERSION,
 			'utc_offset'        => wp_timezone()->getOffset( new \DateTime() ),
@@ -170,10 +197,42 @@ final class Rest {
 
 	public static function products( WP_REST_Request $request ) {
 		$page           = max( 1, (int) $request['page'] );
-		$per_page       = min( 250, max( 1, (int) ( $request['per_page'] ? $request['per_page'] : 100 ) ) );
+		$per_page       = min( 500, max( 1, (int) ( $request['per_page'] ? $request['per_page'] : 100 ) ) );
 		$modified_after = $request['modified_after'] ? (int) $request['modified_after'] : null;
 		$after          = null === $request['after'] ? null : max( 0, (int) $request['after'] );
 		return Catalog::products( $page, $per_page, $modified_after, $after );
+	}
+
+	public static function create_product( WP_REST_Request $request ) {
+		$created = Catalog::create( (array) $request->get_json_params() );
+		return is_wp_error( $created ) ? $created : new \WP_REST_Response( $created, 201 );
+	}
+
+	public static function stock( WP_REST_Request $request ) {
+		if ( null === $request['since'] ) {
+			return Catalog::stock();
+		}
+		$since = max( 0, (int) $request['since'] );
+		$data  = Catalog::stock_delta( $since );
+		return self::with_etag( $request, $data, '"shoptill-stock-' . $data['seq'] . '-' . $since . '"' );
+	}
+
+	public static function tombstones( WP_REST_Request $request ) {
+		$since = max( 0, (int) $request['since'] );
+		$data  = Catalog::tombstones( $since );
+		return self::with_etag( $request, $data, '"shoptill-tomb-' . $data['seq'] . '-' . $since . '"' );
+	}
+
+	private static function with_etag( WP_REST_Request $request, array $data, $etag ) {
+		$if_none_match = trim( (string) $request->get_header( 'if_none_match' ) );
+		if ( '' !== $if_none_match && ( $if_none_match === $etag || $if_none_match === trim( $etag, '"' ) ) ) {
+			$res = new \WP_REST_Response( null, 304 );
+			$res->header( 'ETag', $etag );
+			return $res;
+		}
+		$res = new \WP_REST_Response( $data, 200 );
+		$res->header( 'ETag', $etag );
+		return $res;
 	}
 
 	public static function update_product( WP_REST_Request $request ) {
@@ -186,10 +245,15 @@ final class Rest {
 
 	public static function customers( WP_REST_Request $request ) {
 		$search = trim( Plugin::text( $request['search'] ) );
-		if ( strlen( $search ) < 2 ) {
+		$len    = mb_strlen( $search, 'UTF-8' );
+		if ( $len < 1 || ( $len < 2 && ! preg_match( '/[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Arabic}\p{Thai}\p{Devanagari}]/u', $search ) ) ) {
 			return array();
 		}
 		$only_customers = static function ( array $user_ids ) {
+			$user_ids = array_values( array_unique( array_filter( array_map( 'intval', $user_ids ) ) ) );
+			if ( $user_ids && function_exists( 'cache_users' ) ) {
+				cache_users( $user_ids );
+			}
 			return array_values(
 				array_filter(
 					$user_ids,
@@ -199,18 +263,41 @@ final class Rest {
 				)
 			);
 		};
-		$scope = array( 'role__in' => self::customer_roles() );
-		$query = new \WP_User_Query(
-			$scope + array(
-				'search'         => '*' . $search . '*',
-				'search_columns' => array( 'user_login', 'user_email', 'display_name' ),
-				'number'         => 20,
-				'fields'         => 'ID',
-			)
-		);
-		$ids   = $only_customers( $query->get_results() );
 
-		// Names and phone numbers live in user meta, which WP_User_Query search does not cover.
+		global $wpdb;
+		$ids          = array();
+		$lookup_table = $wpdb->prefix . 'wc_customer_lookup';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Checks whether WooCommerce Analytics customer lookup table exists.
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $lookup_table ) ) === $lookup_table ) {
+			$like = '%' . $wpdb->esc_like( $search ) . '%';
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast indexed lookup against wc_customer_lookup before meta scan fallback.
+			$lookup_ids = $wpdb->get_col(
+				$wpdb->prepare(
+					"SELECT DISTINCT user_id FROM %i WHERE user_id > 0 AND (email LIKE %s OR first_name LIKE %s OR last_name LIKE %s OR CONCAT(first_name, ' ', last_name) LIKE %s) ORDER BY last_name ASC, first_name ASC LIMIT 40",
+					$lookup_table,
+					$like,
+					$like,
+					$like,
+					$like
+				)
+			);
+			$ids        = array_slice( $only_customers( $lookup_ids ), 0, 20 );
+		}
+
+		$scope = array( 'role__in' => self::customer_roles() );
+		if ( count( $ids ) < 20 ) {
+			$query = new \WP_User_Query(
+				$scope + array(
+					'search'         => '*' . $search . '*',
+					'search_columns' => array( 'user_login', 'user_email', 'display_name' ),
+					'number'         => 20,
+					'fields'         => 'ID',
+				)
+			);
+			$ids   = array_slice( array_unique( array_merge( $ids, $only_customers( $query->get_results() ) ) ), 0, 20 );
+		}
+
+		// Names, company, and phone numbers live in user meta, which WP_User_Query search does not cover.
 		if ( count( $ids ) < 20 ) {
 			$meta = array( 'relation' => 'OR' );
 			foreach ( preg_match( '/\d{3,}/', $search ) ? array( 'billing_phone' ) : array( 'first_name', 'last_name', 'billing_company' ) as $key ) {
@@ -247,6 +334,9 @@ final class Rest {
 			$ids     = array_slice( array_unique( array_merge( $ids, $by_meta ) ), 0, 20 );
 		}
 
+		if ( $ids && function_exists( 'cache_users' ) ) {
+			cache_users( $ids );
+		}
 		return array_values( array_map( array( __CLASS__, 'customer' ), $ids ) );
 	}
 
@@ -489,6 +579,67 @@ final class Rest {
 		return Orders::preview( (array) $request->get_json_params() );
 	}
 
+	/**
+	 * Lightweight processing order counts for web pack-queue and POS collect/deliver orders.
+	 */
+	public static function pack_counts() {
+		global $wpdb;
+		$hpos  = OrderUtil::custom_orders_table_usage_is_enabled();
+		$web   = 0;
+		$later = 0;
+
+		if ( $hpos ) {
+			$orders_table = $wpdb->prefix . 'wc_orders';
+			$op_table     = $wpdb->prefix . 'wc_orders_operational_data';
+			$meta_table   = $wpdb->prefix . 'wc_orders_meta';
+			if ( current_user_can( 'edit_shop_orders' ) ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast HPOS pack-queue count.
+				$web = (int) $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT COUNT(DISTINCT o.id) FROM %i o LEFT JOIN %i op ON op.order_id = o.id WHERE o.type = 'shop_order' AND o.status = 'wc-processing' AND (op.created_via IS NULL OR op.created_via != %s)",
+						$orders_table,
+						$op_table,
+						Plugin::SOURCE
+					)
+				);
+			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast HPOS POS-later pack count.
+			$later = (int) $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT COUNT(DISTINCT o.id) FROM %i o INNER JOIN %i op ON op.order_id = o.id INNER JOIN %i m ON m.order_id = o.id AND m.meta_key = %s WHERE o.type = 'shop_order' AND o.status = 'wc-processing' AND op.created_via = %s AND m.meta_value != ''",
+					$orders_table,
+					$op_table,
+					$meta_table,
+					Orders::META_FULFIL,
+					Plugin::SOURCE
+				)
+			);
+		} else {
+			if ( current_user_can( 'edit_shop_orders' ) ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast CPT pack-queue count.
+				$web = (int) $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} cv ON cv.post_id = p.ID AND cv.meta_key = '_created_via' WHERE p.post_type = 'shop_order' AND p.post_status = 'wc-processing' AND (cv.meta_value IS NULL OR cv.meta_value != %s)",
+						Plugin::SOURCE
+					)
+				);
+			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Fast CPT POS-later pack count.
+			$later = (int) $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} cv ON cv.post_id = p.ID AND cv.meta_key = '_created_via' INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = %s WHERE p.post_type = 'shop_order' AND p.post_status = 'wc-processing' AND cv.meta_value = %s AND f.meta_value != ''",
+					Orders::META_FULFIL,
+					Plugin::SOURCE
+				)
+			);
+		}
+
+		return array(
+			'web'   => $web,
+			'later' => $later,
+		);
+	}
+
 	public static function create_order( WP_REST_Request $request ) {
 		$order = Orders::create( (array) $request->get_json_params() );
 		return is_wp_error( $order ) ? $order : self::order_payload( $order );
@@ -600,6 +751,10 @@ final class Rest {
 		return self::change_order( $request, array( Orders::class, 'refund' ) );
 	}
 
+	public static function exchange_order( WP_REST_Request $request ) {
+		return Orders::exchange_order( (int) $request['id'], (array) $request->get_json_params() );
+	}
+
 	public static function pay_order( WP_REST_Request $request ) {
 		return self::change_order( $request, array( Orders::class, 'take_payment' ) );
 	}
@@ -625,13 +780,28 @@ final class Rest {
 					return $order;
 				}
 				// A retry after a lost response carries the same request_id and gets the order as it now stands.
-				$body = (array) $request->get_json_params();
-				if ( Orders::request_done( $order, isset( $body['request_id'] ) ? sanitize_key( $body['request_id'] ) : '' ) ) {
+				$body       = (array) $request->get_json_params();
+				$request_id = isset( $body['request_id'] ) ? sanitize_key( $body['request_id'] ) : '';
+				if ( Orders::request_done( $order, $request_id ) ) {
 					Orders::settle_if_cleared( $order );
-					return self::order_payload( $order );
+					$payload = self::order_payload( $order );
+					foreach ( $order->get_refunds() as $refund ) {
+						if ( $refund->get_meta( Orders::META_REQUEST ) === $request_id ) {
+							$payload['credit_note'] = Orders::credit_note_payload( $refund, $order );
+							break;
+						}
+					}
+					return $payload;
 				}
 				$result = $change( $order, $body );
-				return is_wp_error( $result ) ? $result : self::order_payload( wc_get_order( $order->get_id() ) );
+				if ( is_wp_error( $result ) ) {
+					return $result;
+				}
+				$payload = self::order_payload( wc_get_order( $order->get_id() ) );
+				if ( $result instanceof WC_Order_Refund ) {
+					$payload['credit_note'] = Orders::credit_note_payload( $result, $order );
+				}
+				return $payload;
 			}
 		);
 	}
@@ -796,12 +966,15 @@ final class Rest {
 
 		$refunds = array_map(
 			static function ( WC_Order_Refund $refund ) {
+				$legs = $refund->get_meta( Orders::META_REFUND_PAYMENTS );
 				return array(
-					'id'     => $refund->get_id(),
-					'amount' => (float) $refund->get_amount(),
-					'reason' => $refund->get_reason(),
-					'date'   => $refund->get_date_created() ? $refund->get_date_created()->getTimestamp() : null,
-					'method' => $refund->get_meta( Orders::META_REFUND_BY ),
+					'id'                 => $refund->get_id(),
+					'amount'             => (float) $refund->get_amount(),
+					'reason'             => $refund->get_reason(),
+					'date'               => $refund->get_date_created() ? $refund->get_date_created()->getTimestamp() : null,
+					'method'             => $refund->get_meta( Orders::META_REFUND_BY ),
+					'payments'           => is_array( $legs ) ? $legs : null,
+					'credit_note_number' => (string) $refund->get_meta( Orders::META_CREDIT_NOTE ),
 				);
 			},
 			$order->get_refunds()
