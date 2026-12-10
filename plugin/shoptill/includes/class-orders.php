@@ -1117,6 +1117,11 @@ final class Orders {
 				}
 				$name      = isset( $line['name'] ) ? sanitize_text_field( $line['name'] ) : '';
 				$tax_class = isset( $line['tax_class'] ) ? sanitize_title( Plugin::text( $line['tax_class'] ) ) : '';
+				$untaxed   = $untaxed || ( isset( $line['taxable'] ) && ! rest_sanitize_boolean( $line['taxable'] ) );
+				if ( '0' === $tax_class ) {
+					$untaxed   = true;
+					$tax_class = '';
+				}
 				if ( $offline && '' !== $name && ! in_array( $tax_class, $tax_classes, true ) ) {
 					if ( ! $untaxed ) {
 						/* translators: %s: item name */
