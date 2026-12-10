@@ -13,7 +13,7 @@
   "dependencies": {
     "@preact/signals": "^2.11.2",
     "idb": "^8.0.3",
-    "preact": "^10.29.8"
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
