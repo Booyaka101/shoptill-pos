@@ -70,6 +70,12 @@ describe('effectiveDiscounts', () => {
     const d = effectiveDiscounts(cart, 2);
     expect(d.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 10);
   });
+
+  it('rounds combined line discounts with phpRound on binary half-up boundaries', () => {
+    const cart = withLines(product(1, 10));
+    cart.lines[0].discount = 1.005;
+    expect(effectiveDiscounts(cart, 2)).toEqual([1.01]);
+  });
 });
 
 describe('wireLines', () => {

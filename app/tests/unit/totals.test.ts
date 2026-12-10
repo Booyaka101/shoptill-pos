@@ -64,6 +64,64 @@ describe('calculate', () => {
     expect(calculate([line(11)], gst).shipping).toBeNull();
   });
 
+  it('keeps discount and displayDiscount non-negative when deliveryCharge > 0', () => {
+    const ex: TaxConfig = { ...gst, prices_include_tax: false, rounding_mode: 'half_up' };
+    const noDiscEx = calculate([line(100)], ex, 10);
+    expect(noDiscEx.discount).toBe(0);
+    expect(noDiscEx.displayDiscount).toBe(0);
+
+    const withDiscEx = calculate([line(100, 1, { discount: 15 })], ex, 10);
+    expect(withDiscEx.discount).toBe(15);
+    expect(withDiscEx.displayDiscount).toBe(15);
+
+    const withDiscInc = calculate([line(22, 1, { discount: 2.2 })], gst, 5.5);
+    expect(withDiscInc.discount).toBe(2);
+    expect(withDiscInc.displayDiscount).toBe(2.2);
+  });
+
+  it('honours cfg.rounding_mode and sums unrounded tax buckets across rates when round_at_subtotal is true', () => {
+    const single: TaxConfig = {
+      ...gst,
+      prices_include_tax: false,
+      round_at_subtotal: true,
+      rounding_mode: 'half_down',
+      rates: { '': [{ id: 1, rate: 5, label: 'State', compound: false }] },
+    };
+    // 1.05 * 5% = 0.0525; two lines = 0.105 -> half_down rounds to 0.10, half_up to 0.11.
+    const tDown = calculate([line(1.05), line(1.05)], single);
+    expect(tDown.taxLines.map((l) => l.amount)).toEqual([0.1]);
+    expect(tDown.tax).toBe(0.1);
+    expect(tDown.total).toBe(2.2);
+
+    const tUp = calculate([line(1.05), line(1.05)], { ...single, rounding_mode: 'half_up' });
+    expect(tUp.taxLines.map((l) => l.amount)).toEqual([0.11]);
+    expect(tUp.tax).toBe(0.11);
+    expect(tUp.total).toBe(2.21);
+
+    // Multi-rate cross-bucket sum: 1.08 * 5% = 0.054 per bucket; sum = 0.108 -> rounds to 0.11 like WooCommerce.
+    const multi: TaxConfig = {
+      ...single,
+      rounding_mode: 'half_up',
+      rates: {
+        '': [
+          { id: 1, rate: 5, label: 'State', compound: false },
+          { id: 2, rate: 5, label: 'County', compound: false },
+        ],
+      },
+    };
+    const tMulti = calculate([line(1.08)], multi);
+    expect(tMulti.taxLines.map((l) => l.amount)).toEqual([0.05, 0.05]);
+    expect(tMulti.tax).toBe(0.11);
+    expect(tMulti.total).toBe(1.19);
+
+    // Tax-inclusive with round_at_subtotal and deliveryCharge avoids double-rounding drift.
+    const incSub: TaxConfig = { ...gst, round_at_subtotal: true, rounding_mode: 'half_up' };
+    const tInc = calculate([line(11), line(11)], incSub, 6.97);
+    expect(tInc.total).toBe(28.97);
+    expect(tInc.discount).toBe(0);
+    expect(tInc.displayDiscount).toBe(0);
+  });
+
   it('charges the shelf price for every tax-inclusive line, whatever the rates', () => {
     const stacked: TaxConfig = {
       ...gst,
@@ -118,6 +176,10 @@ describe('distributeDiscount', () => {
 
   it('never discounts more than the cart is worth', () => {
     expect(distributeDiscount([1, 2], 10, 2)).toEqual([1, 2]);
+  });
+
+  it('uses phpRound for binary boundary amounts like 1.005', () => {
+    expect(distributeDiscount([1.005], 1.005, 2)).toEqual([1.01]);
   });
 });
 

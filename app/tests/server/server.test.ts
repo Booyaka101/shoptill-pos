@@ -157,8 +157,12 @@ describe.skipIf(!url || !token)('sales API', () => {
 
   it('gives a coupon use back when the sale is refused', async () => {
     for (const _ of [1, 2]) expect((await sale({ coupons: ['ONCE'], payments: [{ method: 'cash', amount: 0.01 }] })).json.code).toBe('shoptill_underpaid');
+    const orderIds = () =>
+      JSON.parse(wp('eval', `echo wp_json_encode(wc_get_orders(array('limit' => -1, 'status' => 'any', 'return' => 'ids')));`).toString()) as number[];
+    const beforeOrders = orderIds();
     const preview = await call('orders/preview', { lines: [{ product_id: product.id, qty: 1 }], coupons: ['ONCE'] });
     expect(preview.status).toBe(200);
+    expect(orderIds()).toEqual(beforeOrders);
   });
 
   it('refuses an overpaid sale made online', async () => {
@@ -225,22 +229,34 @@ describe.skipIf(!url || !token)('sales API', () => {
       await sale({ client_id }).catch(() => null);
       expect((await sale({ client_id })).status).toBe(200);
     });
-    const pending = wp('eval', `echo count(wc_get_orders(array('limit' => -1, 'status' => 'pending', 'date_created' => '>=' . ${since}, 'return' => 'ids')));`).toString();
-    expect(pending).toBe('0');
+    const pendingOrders = JSON.parse(
+      wp(
+        'eval',
+        `echo wp_json_encode(array_map(static function ($o) { return array('id' => $o->get_id(), 'status' => $o->get_status(), 'created_via' => $o->get_created_via(), 'attempt' => $o->get_meta('_shoptill_attempt'), 'client_id' => $o->get_meta('_shoptill_client_id')); }, wc_get_orders(array('limit' => -1, 'status' => 'pending', 'date_created' => '>=' . ${since}))));`,
+      ).toString(),
+    );
+    expect(pendingOrders).toEqual([]);
   }, 60_000);
 
-  it('makes the sale again when the first try died between saving its details and its status', async () => {
-    // The legacy store saves an order's meta before its status, and HPOS the other way round.
-    for (const died of [`$o->set_status('pending');`, `$o->delete_meta_data('_shoptill_client_id');`]) {
-      const client_id = clientId();
-      const first = (await sale({ client_id })).json;
-      wp('eval', `$o = wc_get_order(${first.id}); ${died} $o->save();`);
-      const again = await sale({ client_id });
-      expect(again.status).toBe(200);
-      expect(again.json.id).not.toBe(first.id);
-      expect(again.json.status).not.toBe('pending');
-      expect(wp('eval', `echo wc_get_order(${first.id}) ? 'kept' : 'gone';`).toString()).toBe('gone');
-    }
+  it('keeps a pending order that already saved its client_id on retry, and discards only an unfinished attempt', async () => {
+    // A pending order with META_CLIENT_ID may be awaiting payment or review, so retry returns it untouched.
+    const keptId = clientId();
+    const kept = (await sale({ client_id: keptId })).json;
+    wp('eval', `$o = wc_get_order(${kept.id}); $o->set_status('pending'); $o->save();`);
+    const retried = await sale({ client_id: keptId });
+    expect(retried.status).toBe(200);
+    expect(retried.json.id).toBe(kept.id);
+    expect(wp('eval', `echo wc_get_order(${kept.id}) ? 'kept' : 'gone';`).toString()).toBe('kept');
+
+    // Only a pending META_ATTEMPT lacking META_CLIENT_ID is an incomplete write to clean up and retry.
+    const attemptId = clientId();
+    const crashed = (await sale({ client_id: attemptId })).json;
+    wp('eval', `$o = wc_get_order(${crashed.id}); $o->set_status('pending'); $o->delete_meta_data('_shoptill_client_id'); $o->save();`);
+    const again = await sale({ client_id: attemptId });
+    expect(again.status).toBe(200);
+    expect(again.json.id).not.toBe(crashed.id);
+    expect(again.json.status).not.toBe('pending');
+    expect(wp('eval', `echo wc_get_order(${crashed.id}) ? 'kept' : 'gone';`).toString()).toBe('gone');
   }, 60_000);
 
   it('saves a sale once however many times it is sent at once', async () => {
@@ -278,7 +294,14 @@ describe.skipIf(!url || !token)('sales API', () => {
   });
 
   it.skipIf(!adminToken)('takes back an item that was given away', async () => {
-    const order = (await sale({ lines: [{ product_id: product.id, qty: 1, price: 0 }], payments: [] })).json;
+    const order = (
+      await call(
+        'orders',
+        { client_id: clientId(), register_id: register, lines: [{ product_id: product.id, qty: 1, price: 0 }], payments: [], created_at: now() },
+        undefined,
+        adminToken,
+      )
+    ).json;
     expect(order.total).toBe(0);
     const r = await refund(order, { lines: [{ item_id: order.items[0].id, qty: 1 }], restock: true });
     expect(r.status).toBe(200);
@@ -1015,22 +1038,27 @@ describe.skipIf(!url || !token)('sales API', () => {
     expect(back.json.status).toBe('on-hold');
   });
 
-  it('makes one account for a customer two tills add at once, and does not email it', async () => {
+  it('makes one account for a customer two tills add at once, refuses duplicates with 409, and does not email it', async () => {
     const email = `${clientId()}@example.com`;
-    let ids: number[] = [];
+    let statuses: number[] = [];
+    let codes: (string | undefined)[] = [];
+    let id = 0;
     const mail = await mailTo(email, async () => {
       const made = await Promise.all([1, 2, 3, 4].map(() => call('customers', { email, first_name: 'Walk', last_name: 'In' })));
-      expect(made.map((r) => r.status)).toEqual([200, 200, 200, 200]);
-      ids = made.map((r) => r.json.id);
+      statuses = made.map((r) => r.status);
+      codes = made.map((r) => r.json.code);
+      id = made.find((r) => r.status === 200)?.json.id ?? 0;
     });
     const users = wp('eval', `echo count(get_users(array('search' => '${email}', 'search_columns' => array('user_email'), 'fields' => 'ID')));`).toString();
-    wp('eval', `require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${ids[0]});`);
-    expect(new Set(ids).size).toBe(1);
+    wp('eval', `require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${id});`);
+    expect(statuses.sort()).toEqual([200, 409, 409, 409]);
+    expect(codes.filter((c) => c === 'shoptill_customer_exists')).toHaveLength(3);
+    expect(id).toBeGreaterThan(0);
     expect(users).toBe('1');
     expect(mail).toEqual([]);
   }, 60_000);
 
-  it('shows a customer with what they have bought, and saves changes to their details', async () => {
+  it.skipIf(!adminToken)('shows a customer with what they have bought, and saves changes only for staff or when filtered', async () => {
     const made = (await call('customers', { email: `${clientId()}@example.com`, first_name: 'Pat', last_name: 'Lee' })).json;
     try {
       const order = (await sale({ customer_id: made.id })).json;
@@ -1038,11 +1066,26 @@ describe.skipIf(!url || !token)('sales API', () => {
       expect(profile.order_count).toBe(1);
       expect(profile.total_spent).toBeCloseTo(order.total, 2);
       const address = { address_1: '4 Hill St', address_2: '', city: 'York', postcode: 'YO1 7HH', state: '', country: 'GB' };
-      const saved = await call(`customers/${made.id}`, { first_name: 'Patricia', phone: '01904 000000', address });
+
+      // Cashiers cannot edit customer PII by default.
+      const denied = await call(`customers/${made.id}`, { first_name: 'Patricia', phone: '01904 000000', address });
+      expect(denied.status).toBe(403);
+      expect(denied.json.code).toBe('shoptill_customer_forbidden');
+
+      // Staff with edit_user capability can update customer details.
+      const saved = await call(`customers/${made.id}`, { first_name: 'Patricia', phone: '01904 000000', address }, undefined, adminToken);
       expect(saved.status).toBe(200);
       expect([saved.json.first_name, saved.json.last_name, saved.json.phone]).toEqual(['Patricia', 'Lee', '01904000000']);
       expect(saved.json.address).toEqual(address);
       expect(wp('eval', `echo get_user_meta(${made.id}, 'billing_first_name', true), '|', get_userdata(${made.id})->display_name;`).toString()).toBe('Patricia|Patricia Lee');
+
+      // Shops that explicitly opt in via filter allow cashiers to edit non-email fields.
+      await withPlugin(`add_filter('shoptill_cashier_edit_customers', '__return_true');`, async () => {
+        const filtered = await call(`customers/${made.id}`, { last_name: 'Hill' });
+        expect(filtered.status).toBe(200);
+        expect(filtered.json.last_name).toBe('Hill');
+      });
+
       // Only their own orders, even when the number searched for is someone else's.
       expect((await call(`orders?source=all&customer_id=${made.id}`)).json.orders.map((o: { id: number }) => o.id)).toEqual([order.id]);
       const other = (await sale({})).json;
@@ -1059,10 +1102,11 @@ describe.skipIf(!url || !token)('sales API', () => {
     try {
       const fresh = `${clientId()}@example.com`;
       expect((await call(`customers/${made.id}`, { email: fresh })).status).toBe(403);
-      // The same address in capitals is no change.
-      expect((await call(`customers/${made.id}`, { email: email.toUpperCase(), last_name: 'Hill' })).json.last_name).toBe('Hill');
-      expect((await call(`customers/${made.id}`, { address: { address_1: '1 High St', city: 'Leeds', country: 'ZZ' } })).status).toBe(422);
+      expect((await call(`customers/${made.id}`, { email: email.toUpperCase(), last_name: 'Hill' })).status).toBe(403);
       if (adminToken) {
+        // The same address in capitals is no change for staff.
+        expect((await call(`customers/${made.id}`, { email: email.toUpperCase(), last_name: 'Hill' }, undefined, adminToken)).json.last_name).toBe('Hill');
+        expect((await call(`customers/${made.id}`, { address: { address_1: '1 High St', city: 'Leeds', country: 'ZZ' } }, undefined, adminToken)).status).toBe(422);
         expect((await call(`customers/${made.id}`, { email: taken.email }, undefined, adminToken)).status).toBe(409);
         expect((await call(`customers/${made.id}`, { email: fresh }, undefined, adminToken)).json.email).toBe(fresh);
         // A staff account is never shown or changed from the till, whoever asks.
@@ -1424,11 +1468,17 @@ describe.skipIf(!url || !token)('sales API', () => {
     const owed = (await call('orders', { client_id: clientId(), register_id: register, lines: [changed], payments: [{ method: 'cash', amount: 0.01 }] }, undefined, admin)).json.data.total as number;
     const amount = owed;
 
-    // A cashier's deliberate price change is refused while online, kept late with a note.
+    // A cashier's price change is refused online even when price_changed is omitted, and kept on hold for review when late.
+    const omitted = { product_id: product.id, qty: 1, price: Number((shelf - 1).toFixed(2)) };
+    const liveOmitted = await sale({ lines: [omitted] });
+    expect(liveOmitted.status).toBe(422);
+    expect(liveOmitted.json.code).toBe('shoptill_price');
     expect((await sale({ lines: [changed] })).status).toBe(422);
     const late = await sale({ created_at: now() - 3600, lines: [changed], payments: [{ method: 'cash', amount }] });
     expect(late.status).toBe(200);
+    expect(late.json.status).toBe('on-hold');
     expect(late.json.notes.map((n: { content: string }) => n.content).join('\n')).toContain('may not change prices');
+    expect(wp('eval', `echo wc_get_order(${late.json.id})->get_meta('_shoptill_needs_review');`).toString()).toBe('yes');
 
     // Staff may change it, and a discount is a price change by another name.
     const staff = await call('orders', { client_id: clientId(), register_id: register, lines: [changed], payments: [{ method: 'cash', amount }] }, undefined, admin);
@@ -1461,7 +1511,7 @@ describe.skipIf(!url || !token)('sales API', () => {
       .toBeCloseTo(Number(Number(order.total).toFixed(1)), 1);
   }, 60_000);
 
-  it('adds a tip as a fee on the order, taxed like the sale', async () => {
+  it('adds a tip as an untaxed fee on the order, and counts translated tips via meta', async () => {
     wp('option', 'update', 'shoptill_tips', 'yes');
     try {
       expect((await call('bootstrap')).json.tips).toBe(true);
@@ -1475,9 +1525,25 @@ describe.skipIf(!url || !token)('sales API', () => {
       });
       expect(tipped.status).toBe(200);
       expect(tipped.json.total).toBeCloseTo(round2(base + 1), 2);
-      // The order carries the fee line
-      const fees = wp('eval', `$o = wc_get_order(${tipped.json.id}); foreach ($o->get_fees() as $f) { echo $f->get_name() . '=' . $f->get_total(); }`).toString();
-      expect(fees).toContain('Tip=1');
+      const feeMeta = wp('eval', `$o = wc_get_order(${tipped.json.id}); foreach ($o->get_fees() as $f) { echo $f->get_name() . '=' . $f->get_total() . ':' . $f->get_meta('_shoptill_tip'); }`).toString();
+      expect(feeMeta).toContain('Tip=1:yes');
+
+      // Even when 'Tip' is localized to another language, _shoptill_tip keeps it in totals.tips.
+      const before = (await call('reports/summary')).json.totals;
+      await withPlugin(
+        `add_filter('gettext', function ($translated, $text, $domain) { return ('shoptill' === $domain && 'Tip' === $text) ? 'Pourboire' : $translated; }, 10, 3);`,
+        async () => {
+          const localized = await sale({
+            lines: [line],
+            payments: [{ method: 'cash', amount: round2(base + 2) }],
+            tip: 2,
+          });
+          expect(localized.status).toBe(200);
+          expect(localized.json.fees).toEqual([{ name: 'Pourboire', total: 2, total_tax: 0 }]);
+        },
+      );
+      const after = (await call('reports/summary')).json.totals;
+      expect(after.tips - before.tips).toBeCloseTo(2, 2);
     } finally {
       wp('option', 'update', 'shoptill_tips', 'no');
     }
@@ -1578,12 +1644,15 @@ describe.skipIf(!url || !token)('sales API', () => {
         cost_added: Number((after.totals.cost - before.cost).toFixed(2)),
         row_cost: after.by_product.find((p: any) => p.sku === product.sku)?.cost,
       }).toEqual({ sales_in_report: 1, cost_added: 2.2, row_cost: expect.any(Number) });
-      expect(after.totals.profit).toBeCloseTo(after.totals.net - after.totals.cost, 2);
+      const sale2ExTax = Number(wp('eval', `$o = wc_get_order(${sale2.id}); $t = 0; foreach ($o->get_items() as $i) { $t += (float) $i->get_total(); } echo $t;`).toString());
+      expect(after.totals.profit - before.profit).toBeCloseTo(sale2ExTax - 2.2, 2);
       const cardLine = { product_id: (await call('products?per_page=100')).json.products.find((p: any) => p.sku === 'GIFT-CARD').id, qty: 1 };
       expect((await sale({ lines: [cardLine], payments: [{ method: 'cash', amount: await due({ lines: [cardLine] }) }] })).status).toBe(200);
       await expect
         .poll(async () => (await read()).by_product.find((p: any) => p.sku === 'GIFT-CARD')?.uncosted, { timeout: 20_000 })
         .toBe(true);
+      // Uncosted sales do not inflate profit.
+      expect((await read()).totals.profit).toBeCloseTo(after.totals.profit, 2);
 
       // A refund gives the goods back, so the day's cost no longer counts them, in the totals
       // and in the product's own row, which now moves with them. The shop carries earlier runs'
@@ -1602,6 +1671,8 @@ describe.skipIf(!url || !token)('sales API', () => {
         .toBeCloseTo(-1.1, 1);
       const final = (await read()).totals;
       expect(final.cost).toBeCloseTo(after.totals.cost - 1.1, 2);
+      const refundedExTax = Number(wp('eval', `$o = wc_get_order(${sale2.id}); $t = 0; foreach ($o->get_items() as $i) { $t += (float) $o->get_total_refunded_for_item($i->get_id()); } echo $t;`).toString());
+      expect(final.profit).toBeCloseTo(after.totals.profit - (refundedExTax - 1.1), 2);
 
       // A cashier's report has none of it.
       const blind = (await call('reports/summary?register_id=' + register)).json;
@@ -1681,4 +1752,36 @@ describe.skipIf(!url || !token)('sales API', () => {
       wp('eval', `delete_post_meta(${product.id}, '_alg_wc_cog_cost');`);
     }
   }, 120_000);
+
+  it('returns uniform 401 for non-POS accounts and locks out with 429 after repeated login failures', async () => {
+    const cashierLogin = clientId();
+    const subLogin = clientId();
+    const cashierId = wp('user', 'create', cashierLogin, `${cashierLogin}@example.com`, '--role=shoptill_cashier', '--user_pass=right-pass', '--porcelain').toString().trim();
+    const subId = wp('user', 'create', subLogin, `${subLogin}@example.com`, '--role=subscriber', '--user_pass=sub-pass', '--porcelain').toString().trim();
+    const attempt = (username: string, password: string) =>
+      fetch(`${url}/wp-json/shoptill/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Connection: 'close' },
+        body: JSON.stringify({ username, password, device: 'rate-limit-test' }),
+      });
+
+    try {
+      // Valid credentials on a non-POS account return 401 shoptill_bad_login (same as bad password, no 403 oracle).
+      const nonPos = await attempt(subLogin, 'sub-pass');
+      expect(nonPos.status).toBe(401);
+      expect((await nonPos.json()).code).toBe('shoptill_bad_login');
+
+      // 10 failed attempts lock out the 11th attempt (even with the valid password) with 429 shoptill_locked.
+      for (let i = 0; i < 10; i++) {
+        const failed = await attempt(cashierLogin, 'wrong-pass');
+        expect(failed.status).toBe(401);
+        expect((await failed.json()).code).toBe('shoptill_bad_login');
+      }
+      const locked = await attempt(cashierLogin, 'right-pass');
+      expect(locked.status).toBe(429);
+      expect((await locked.json()).code).toBe('shoptill_locked');
+    } finally {
+      wp('eval', `global $wpdb; $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '%transient%shoptill_login_%'"); require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user(${cashierId}); wp_delete_user(${subId});`);
+    }
+  }, 60_000);
 });

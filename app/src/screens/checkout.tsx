@@ -3,10 +3,11 @@ import { emptyCart, uid, wireLines } from '../cart';
 import type { Receipt } from '../db';
 import { kick, printer } from '../escpos';
 import { decimals, money, quickCash, round } from '../money';
-import { boot, cart, cartTotals, checkingOut, heldCart, notify, register } from '../state';
+import { boot, cart, cartTotals, checkingOut, heldCart, notify, online, register, acquireCheckoutLock, releaseCheckoutLock } from '../state';
 import { saleChime } from '../sound';
 import { enqueue, shopNow } from '../sync';
-import { amountToCents, centsToAmount, Keypad, Modal, Spinner } from '../ui';
+import { phpRound } from '../totals';
+import { amountToCents, centsToAmount, confirmAction, Keypad, Modal, Spinner } from '../ui';
 import { addressLines } from './customer';
 import { SaleDone } from './receipt';
 
@@ -40,6 +41,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
     checkingOut.value = true;
     return () => {
       checkingOut.value = false;
+      releaseCheckoutLock();
     };
   }, []);
   // One id for the whole checkout, and one save: a second tap or a retry can never ring the sale up twice.
@@ -52,9 +54,18 @@ export function Checkout({ onClose }: { onClose: () => void }) {
     return <SaleDone receipt={done.receipt} change={done.change} onClose={onClose} />;
   }
 
-  const close = () => {
+  const close = async () => {
     if (finishing.current) return;
-    if (payments.length && !confirm('Close without finishing the sale? The payments taken so far will be dropped, so refund any card payment on the terminal.')) return;
+    if (
+      payments.length &&
+      !(await confirmAction('Close without finishing the sale? The payments taken so far will be dropped, so refund any card payment on the terminal.', {
+        title: 'Discard payments?',
+        confirmLabel: 'Close checkout',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     onClose();
   };
 
@@ -63,50 +74,61 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const finish = async (all: Tender[], payLater = false) => {
     const c = cart.value;
     if (finishing.current || !c.lines.length) return;
-    // Another tab may have charged this sale already.
-    if (heldCart.value) {
-      const refund = all.length ? ' Give back the payments taken for it, and refund any card payment on the terminal.' : '';
-      notify(`This sale was changed or finished on another tab, so it was not saved here.${refund} Check it before taking payment again.`, 'error');
-      onClose();
-      return;
-    }
     finishing.current = true;
-    setSaving(true);
-    const b = boot.value!;
-    const lines = wireLines(c, dp);
-    const receipt: Receipt = {
-      client_id: clientId,
-      number: null,
-      date: Date.now(),
-      lines: c.lines.map((l, i) => ({
-        name: l.name,
-        qty: l.qty,
-        unit: l.price,
-        total: t.lines[i].display,
-        discount: round(t.lines[i].displaySubtotal - t.lines[i].display),
-        sku: l.sku,
-        meta: l.meta,
-      })),
-      subtotal: t.displaySubtotal,
-      discount: t.displayDiscount,
-      coupons: c.coupons.map((code) => ({ code, discount: 0 })),
-      taxes: t.taxLines.map((x) => ({ label: x.label, amount: x.amount })),
-      tax: t.tax,
-      total: tipTotal,
-      fees: tip > 0 ? [{ label: 'Tip', amount: tip }] : undefined,
-      prices_include_tax: b.tax.prices_include_tax,
-      payments: all.map(({ method, label, amount, tendered, change }) => ({ method, label, amount, tendered, change })),
-      customer: c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '',
-      email: c.customer?.email ?? '',
-      note: c.notePrivate ? '' : c.note,
-      fulfil: c.fulfil && { how: c.fulfil.how, to: c.fulfil.how === 'deliver' ? addressLines(c.fulfil.to) : [] },
-      delivery: c.fulfil?.how === 'deliver' && c.fulfil.charge ? { label: 'Delivery', amount: c.fulfil.charge } : undefined,
-      register: register.value?.name ?? '',
-      cashier: b.user.name,
-      refunded: 0,
-      owed: payLater ? round(tipTotal - all.reduce((s, p) => s + p.amount, 0)) : 0,
-    };
+    let locked = false;
     try {
+      locked = await acquireCheckoutLock();
+      if (!locked) {
+        const refund = all.length ? ' Give back the payments taken for it, and refund any card payment on the terminal.' : '';
+        notify(`Another tab is already finishing this sale, so it was not saved here.${refund}`, 'error');
+        finishing.current = false;
+        onClose();
+        return;
+      }
+      // Another tab may have charged this sale already.
+      if (heldCart.value) {
+        const refund = all.length ? ' Give back the payments taken for it, and refund any card payment on the terminal.' : '';
+        notify(`This sale was changed or finished on another tab, so it was not saved here.${refund} Check it before taking payment again.`, 'error');
+        finishing.current = false;
+        onClose();
+        return;
+      }
+      setSaving(true);
+      const b = boot.value!;
+      const lines = wireLines(c, dp);
+      const couponTotal = phpRound(Object.values(c.couponDiscounts).reduce((s, d) => s + d, 0), dp);
+      const receipt: Receipt = {
+        client_id: clientId,
+        number: null,
+        date: Date.now(),
+        lines: c.lines.map((l, i) => ({
+          name: l.name,
+          qty: l.qty,
+          unit: l.price,
+          total: t.lines[i].display,
+          discount: round(t.lines[i].displaySubtotal - t.lines[i].display),
+          sku: l.sku,
+          meta: l.meta,
+        })),
+        subtotal: t.displaySubtotal,
+        discount: t.displayDiscount,
+        coupons: c.coupons.map((code, i) => ({ code, discount: c.coupons.length === 1 ? couponTotal : i === 0 ? couponTotal : 0 })),
+        taxes: t.taxLines.map((x) => ({ label: x.label, amount: x.amount })),
+        tax: t.tax,
+        total: tipTotal,
+        fees: tip > 0 ? [{ label: 'Tip', amount: tip }] : undefined,
+        prices_include_tax: b.tax.prices_include_tax,
+        payments: all.map(({ method, label, amount, tendered, change }) => ({ method, label, amount, tendered, change })),
+        customer: c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '',
+        email: c.customer?.email ?? '',
+        note: c.notePrivate ? '' : c.note,
+        fulfil: c.fulfil && { how: c.fulfil.how, to: c.fulfil.how === 'deliver' ? addressLines(c.fulfil.to) : [] },
+        delivery: c.fulfil?.how === 'deliver' && c.fulfil.charge ? { label: 'Delivery', amount: c.fulfil.charge } : undefined,
+        register: register.value?.name ?? '',
+        cashier: b.user.name,
+        refunded: 0,
+        owed: payLater ? round(tipTotal - all.reduce((s, p) => s + p.amount, 0)) : 0,
+      };
       await enqueue({
         client_id: clientId,
         status: 'pending',
@@ -127,25 +149,27 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           delivery_charge: c.fulfil?.how === 'deliver' && c.fulfil.charge ? c.fulfil.charge : undefined,
           payments: all.map(({ method, amount, tendered, reference }) => ({ method, amount, tendered, reference })),
           created_at: shopNow(),
+          offline: !online.value,
           expected_total: tipTotal,
           pay_later: payLater || undefined,
           tip: tip > 0 ? tip : undefined,
         },
       });
+      heldCart.value = null;
+      cart.value = emptyCart();
+      checkingOut.value = false;
+      // Cash went into the drawer, so the drawer opens: the one POS sound every
+      // shop knows. Only when a thermal printer is connected (the kick rides USB).
+      if (printer.connected.value && all.some((p) => p.method === 'cash')) void kick();
+      saleChime();
+      setDone({ receipt, change: all.reduce((s, p) => s + (p.change ?? 0), 0) });
     } catch (e) {
       finishing.current = false;
       setSaving(false);
       notify(`This device could not store the sale, so nothing was saved: ${e instanceof Error ? e.message : String(e)}`, 'error');
-      return;
+    } finally {
+      if (locked) releaseCheckoutLock();
     }
-    heldCart.value = null;
-    cart.value = emptyCart();
-    checkingOut.value = false;
-    // Cash went into the drawer, so the drawer opens: the one POS sound every
-    // shop knows. Only when a thermal printer is connected (the kick rides USB).
-    if (printer.connected.value && all.some((p) => p.method === 'cash')) void kick();
-    saleChime();
-    setDone({ receipt, change: all.reduce((s, p) => s + (p.change ?? 0), 0) });
   };
 
   const take = (amount: number) => {
@@ -188,10 +212,56 @@ export function Checkout({ onClose }: { onClose: () => void }) {
     );
   }
 
+  const c = cart.value;
+  const itemCount = c.lines.reduce((n, l) => n + l.qty, 0);
+  const customerLabel = c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '';
+
   return (
-    <Modal title={`Charge ${money(tipTotal)}`} onClose={close} wide>
+    <Modal title={`Charge ${money(tipTotal)}`} onClose={() => void close()} wide>
       <div class="checkout">
         <div class="checkout-left">
+          <details class="checkout-summary">
+            <summary>
+              <span>
+                Order summary ({itemCount} item{itemCount === 1 ? '' : 's'}){customerLabel ? ` · ${customerLabel}` : ''}
+              </span>
+              <span>{money(t.total)}</span>
+            </summary>
+            <ul>
+              {c.lines.map((l, i) => (
+                <li key={l.key}>
+                  <span>
+                    {l.qty} × {l.name}
+                  </span>
+                  <span class="num">{money(t.lines[i].display)}</span>
+                </li>
+              ))}
+              {t.displayDiscount > 0 && (
+                <li class="muted">
+                  <span>Discounts</span>
+                  <span class="num">−{money(t.displayDiscount)}</span>
+                </li>
+              )}
+              {t.shipping && (
+                <li class="muted">
+                  <span>Delivery</span>
+                  <span class="num">{money(t.shipping.display)}</span>
+                </li>
+              )}
+              {t.tax > 0 && (
+                <li class="muted">
+                  <span>{boot.value?.tax.prices_include_tax ? 'Includes tax' : 'Tax'}</span>
+                  <span class="num">{money(t.tax)}</span>
+                </li>
+              )}
+              {tip > 0 && (
+                <li class="muted">
+                  <span>Tip</span>
+                  <span class="num">{money(tip)}</span>
+                </li>
+              )}
+            </ul>
+          </details>
           {showTips && (
             <div class="tips">
               <p class="muted small" style="margin:0">Add a tip?</p>
@@ -236,13 +306,32 @@ export function Checkout({ onClose }: { onClose: () => void }) {
               ))}
             </div>
           ) : (
-            <input value={reference} onInput={(e) => setReference(e.currentTarget.value)} placeholder="Reference (optional)" aria-label="Payment reference" />
+            <input
+              value={reference}
+              onInput={(e) => setReference(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (entered > 0 && remaining > 0) take(entered);
+                }
+              }}
+              placeholder="Reference (optional)"
+              aria-label="Payment reference"
+            />
           )}
           {remaining <= 0 && (
             <p class="muted">Nothing left to pay.</p>
           )}
           {boot.value?.pay_later && cart.value.customer && remaining > 0 && (
-            <button onClick={() => confirm(`Put ${money(remaining)} on ${cart.value.customer!.first_name || cart.value.customer!.email}'s account?`) && void finish(payments, true)}>
+            <button
+              onClick={async () => {
+                const ok = await confirmAction(
+                  `Put ${money(remaining)} on ${cart.value.customer!.first_name || cart.value.customer!.email}'s account?`,
+                  { title: 'Pay later', confirmLabel: 'Put on account' },
+                );
+                if (ok) void finish(payments, true);
+              }}
+            >
               Pay later
             </button>
           )}

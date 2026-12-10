@@ -14,9 +14,10 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Auth {
 
-	const APP_ID       = '6d0c9a52-3f4e-4b0f-9a5e-5a8f2b1c7e11';
-	const MAX_FAILURES = 10;
-	const MAX_PER_IP   = 50;
+	const APP_ID          = '6d0c9a52-3f4e-4b0f-9a5e-5a8f2b1c7e11';
+	const MAX_FAILURES    = 10;
+	const MAX_PER_ACCOUNT = 20;
+	const MAX_PER_IP      = 50;
 	const LOCKOUT      = 15 * MINUTE_IN_SECONDS;
 	const STALE        = 90 * DAY_IN_SECONDS;
 
@@ -100,16 +101,20 @@ final class Auth {
 	}
 
 	private static function attempt( WP_REST_Request $request ) {
-		// Per account from this address, plus a ceiling for the address so it can't walk through usernames.
+		// Per account from this address, globally per account, plus a ceiling for the address.
 		// An email address counts against the account it belongs to.
-		$username = sanitize_user( Plugin::text( $request['username'] ) );
-		$by_email = is_email( $username ) ? get_user_by( 'email', $username ) : false;
+		$raw      = trim( Plugin::text( $request['username'] ) );
+		$email    = sanitize_email( $raw );
+		$by_email = is_email( $email ) ? get_user_by( 'email', $email ) : false;
+		$username = sanitize_user( $raw );
 		$account  = $by_email ? $by_email->user_login : $username;
 		$user_key = 'shoptill_login_' . md5( self::client_ip() . '|' . strtolower( $account ) );
 		$ip_key   = 'shoptill_login_ip_' . md5( self::client_ip() );
+		$acct_key = 'shoptill_login_acct_' . md5( strtolower( $account ) );
 		$failures = (int) get_transient( $user_key );
 		$from_ip  = (int) get_transient( $ip_key );
-		if ( $failures >= self::MAX_FAILURES || $from_ip >= self::MAX_PER_IP ) {
+		$for_acct = '' !== $account ? (int) get_transient( $acct_key ) : 0;
+		if ( $failures >= self::MAX_FAILURES || $from_ip >= self::MAX_PER_IP || $for_acct >= self::MAX_PER_ACCOUNT ) {
 			return new WP_Error( 'shoptill_locked', __( 'Too many failed logins. Try again in 15 minutes.', 'shoptill' ), array( 'status' => 429 ) );
 		}
 
@@ -121,12 +126,15 @@ final class Auth {
 		if ( is_wp_error( $user ) || ! user_can( $user, Plugin::CAP_USE ) ) {
 			set_transient( $user_key, $failures + 1, self::LOCKOUT );
 			set_transient( $ip_key, $from_ip + 1, self::LOCKOUT );
-			if ( is_wp_error( $user ) ) {
-				return new WP_Error( 'shoptill_bad_login', __( 'Wrong username or password.', 'shoptill' ), array( 'status' => 401 ) );
+			if ( '' !== $account ) {
+				set_transient( $acct_key, $for_acct + 1, self::LOCKOUT );
 			}
-			return new WP_Error( 'shoptill_forbidden', __( 'This account is not allowed to use the POS.', 'shoptill' ), array( 'status' => 403 ) );
+			return new WP_Error( 'shoptill_bad_login', __( 'Wrong username or password.', 'shoptill' ), array( 'status' => 401 ) );
 		}
 		delete_transient( $user_key );
+		if ( '' !== $account ) {
+			delete_transient( $acct_key );
+		}
 		// Cleared browser storage leaves a login behind that nothing will use again, and the list on the
 		// user's profile has to stay short enough to find a lost tablet in.
 		self::revoke( $user->ID, time() - self::STALE );
@@ -200,6 +208,7 @@ final class Auth {
 	}
 
 	private static function client_ip() {
-		return isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		$ip = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		return (string) apply_filters( 'shoptill_client_ip', $ip );
 	}
 }

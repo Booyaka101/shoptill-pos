@@ -61,6 +61,21 @@ interface TillDB extends DBSchema {
 }
 
 let dbPromise: Promise<IDBPDatabase<TillDB>> | null = null;
+let shouldDeferReload: (() => boolean) | null = null;
+let reloadPending = false;
+
+/** Registers a predicate (e.g. active checkout) that defers IDB version-upgrade reloads until idle. */
+export function setReloadGuard(isBusy: () => boolean) {
+  shouldDeferReload = isBusy;
+}
+
+/** Runs any deferred IDB upgrade reload once the till is no longer busy. */
+export function flushPendingReload() {
+  if (reloadPending && !shouldDeferReload?.()) {
+    reloadPending = false;
+    location.reload();
+  }
+}
 
 export function db() {
   // A failed open, or a connection the browser dropped (Safari does), is opened again next time
@@ -79,6 +94,10 @@ export function db() {
     },
     // A newer build of the till opened in another tab needs this old one out of its way.
     blocking() {
+      if (shouldDeferReload?.()) {
+        reloadPending = true;
+        return;
+      }
       location.reload();
     },
   }).catch((e) => {
@@ -123,6 +142,13 @@ export async function clearAll() {
 export async function forgetUser() {
   const tx = (await db()).transaction(['kv', 'products', 'customers'], 'readwrite');
   const kv = tx.objectStore('kv');
-  await Promise.all([tx.objectStore('products').clear(), tx.objectStore('customers').clear(), kv.delete('cart'), kv.delete('lastSync')]);
+  await Promise.all([
+    tx.objectStore('products').clear(),
+    tx.objectStore('customers').clear(),
+    kv.delete('cart'),
+    kv.delete('lastSync'),
+    kv.delete('recent'),
+    kv.delete('clockSkew'),
+  ]);
   await tx.done;
 }

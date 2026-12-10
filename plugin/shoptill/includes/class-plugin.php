@@ -36,7 +36,7 @@ final class Plugin {
 				if ( 'WC_Order' === $classname ) {
 					return Discount_Order::class;
 				}
-				if ( '\\Automattic\\WooCommerce\\Admin\\Overrides\\Order' === $classname ) {
+				if ( 'Automattic\\WooCommerce\\Admin\\Overrides\\Order' === ltrim( $classname, '\\' ) ) {
 					return Admin_Discount_Order::class;
 				}
 				return $classname;

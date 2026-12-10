@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Product } from '../../src/api';
-import { decodeScan, findByCode } from '../../src/barcode';
+import { decodeScan, findByCode, listenForScans, SCAN_GAP } from '../../src/barcode';
 
 const product = (over: Partial<Product>): Product => ({
   id: 1,
@@ -68,5 +68,72 @@ describe('findByCode', () => {
     expect(findByCode(products, '9300601000017')?.id).toBe(2);
     expect(findByCode(products, '09300601000017')?.id).toBe(2);
     expect(findByCode(products, 'flat-white')?.id).toBe(2);
+  });
+});
+
+describe('keyboard-wedge listener', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('uses an 80ms scan gap, clears stale before, lets <4-char Enter propagate to Keypad, and resets on navigation keys', () => {
+    expect(SCAN_GAP).toBe(80);
+    let keyHandler!: (e: unknown) => void;
+    let now = 0;
+    class FakeInput {
+      value = 'initial';
+      dataset: Record<string, string> = {};
+      dispatchEvent = vi.fn();
+    }
+    class FakeButton {}
+    vi.stubGlobal('HTMLInputElement', FakeInput);
+    vi.stubGlobal('HTMLTextAreaElement', class {});
+    vi.stubGlobal('Event', class { constructor(public type: string) {} });
+    vi.stubGlobal('performance', { now: () => now });
+    vi.stubGlobal('window', {
+      addEventListener: (_t: string, fn: (e: unknown) => void) => (keyHandler = fn),
+      removeEventListener: vi.fn(),
+    });
+
+    const onScan = vi.fn();
+    const stop = listenForScans(onScan);
+    const input = new FakeInput();
+    const button = new FakeButton();
+    const fire = (key: string, target: unknown, stepMs = 10) => {
+      now += stepMs;
+      const ev = { key, target, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+      keyHandler(ev);
+      return ev;
+    };
+
+    // Fast <4-char digit entry (e.g. Keypad macro '500' + Enter) lets Enter propagate without triggering onScan.
+    fire('5', button, 100);
+    fire('0', button, 10);
+    fire('0', button, 10);
+    const shortEnter = fire('Enter', button, 10);
+    expect(shortEnter.preventDefault).not.toHaveBeenCalled();
+    expect(shortEnter.stopPropagation).not.toHaveBeenCalled();
+    expect(onScan).not.toHaveBeenCalled();
+
+    // Gap timeout clears stale `before` reference to `input`, while >=4-char bursts intercept and restore `before`.
+    fire('a', input, 100);
+    input.value = 'a';
+    fire('9', button, 100);
+    fire('8', button, 10);
+    fire('7', button, 10);
+    fire('6', button, 10);
+    const scanEnter = fire('Enter', button, 10);
+    expect(scanEnter.preventDefault).toHaveBeenCalled();
+    expect(scanEnter.stopPropagation).toHaveBeenCalled();
+    expect(onScan).toHaveBeenCalledWith('9876');
+    expect(input.value).toBe('a');
+
+    // ArrowDown resets burst so typing in search + ArrowDown + Enter activates the tile instead of scanning.
+    onScan.mockClear();
+    for (const ch of 'croiss') fire(ch, input, 60);
+    fire('ArrowDown', input, 10);
+    const tileEnter = fire('Enter', button, 10);
+    expect(tileEnter.preventDefault).not.toHaveBeenCalled();
+    expect(onScan).not.toHaveBeenCalled();
+
+    stop();
   });
 });

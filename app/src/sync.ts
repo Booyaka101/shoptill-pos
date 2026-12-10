@@ -4,7 +4,9 @@ import { emptyCart, type Cart } from './cart';
 import { normalizeBootstrap } from './bootstrap';
 import { db, delKv, delKvIf, forgetUser, getKv, setKv, type QueuedOrder } from './db';
 import { setCurrency } from './money';
+import { recent } from './recent';
 import { boot, cart, lastSync, notify, online, products, queue, register, stockHolder, stockUse, syncing, theme, toPack, type SaleLine } from './state';
+import { restoreRequestIds } from './ui';
 
 export const signedIn = signal<boolean | null>(null);
 /** Server order numbers for sales that synced this session, so an open receipt can show its number. */
@@ -17,6 +19,8 @@ let clockSkew = 0;
 export const shopNow = () => Math.floor(Date.now() / 1000) + clockSkew;
 
 const FLUSH_EVERY = 15_000;
+const BACKOFF_BASE_MS = 15_000;
+const BACKOFF_MAX_MS = 5 * 60_000;
 const STOCK_EVERY = 60_000;
 const CATALOGUE_EVERY = 5 * 60_000;
 
@@ -31,7 +35,8 @@ async function track<T>(p: Promise<T>): Promise<T> {
     markOnline(true);
     return result;
   } catch (e) {
-    markOnline(!(e instanceof NetworkError));
+    if (e instanceof NetworkError || (e instanceof ApiError && e.status >= 500)) markOnline(false);
+    else if (!(e instanceof ApiError && e.status === 401)) markOnline(true);
     throw e;
   }
 }
@@ -60,6 +65,7 @@ export async function restore() {
   if (savedTheme) theme.value = savedTheme;
   clockSkew = skew ?? 0;
   await loadQueue();
+  await restoreRequestIds().catch(() => {});
   // Kept when signed out too, or the first save would wipe the open sale.
   if (savedCart) cart.value = savedCart;
   if (!token || !b) {
@@ -96,11 +102,12 @@ export async function signIn(username: string, password: string) {
   while (running) await running.catch(() => {});
   // A different user on this device starts from a clean cache; unsynced and parked sales stay.
   const previous = await getKv<Bootstrap>('bootstrap');
-  if (previous && previous.user.id !== b.user.id) {
+  if (previous && previous.user?.id !== b.user.id) {
     await forgetUser();
     products.value = new Map();
     lastSync.value = null;
     cart.value = emptyCart();
+    recent.value = [];
   }
   await setKv('token', token);
   await setKv('bootstrap', b);
@@ -109,9 +116,10 @@ export async function signIn(username: string, password: string) {
   applyBootstrap(b);
   if (!register.value && b.registers.length === 1) chooseRegister(b.registers[0]);
   signedIn.value = true;
+  channel?.postMessage('signIn');
   // Signed in either way, so a catalogue that fails to download doesn't leave the cashier at the sign-in screen.
   void syncCatalogue(true).catch((e) => notify(`The products could not be downloaded: ${e instanceof Error ? e.message : e}. The till will try again.`, 'error'));
-  void flushQueue();
+  void flushQueue(true);
   void pollToPack().catch(() => {});
 }
 
@@ -130,6 +138,7 @@ export async function signOut(callServer = true) {
   signedIn.value = false;
   toPack.value = { web: 0, later: 0 };
   await Promise.all([logout, previous ? delKvIf('token', previous) : Promise.resolve()]);
+  channel?.postMessage('signOut');
 }
 
 export function currentUser(): User | null {
@@ -302,6 +311,28 @@ async function queueChanged() {
 
 /** A sale another tab sent took stock this tab can't see, and its receipt may be open here. */
 async function otherTabChanged(data: unknown) {
+  if (data === 'signOut') {
+    const token = await getKv<string>('token').catch(() => undefined);
+    if (!token || token !== ours) {
+      session++;
+      setToken(null);
+      ours = null;
+      signedIn.value = false;
+      toPack.value = { web: 0, later: 0 };
+    }
+    return;
+  }
+  if (data === 'signIn') {
+    const [token, b] = await Promise.all([getKv<string>('token'), getKv<Bootstrap>('bootstrap')]);
+    if (token && b && (token !== ours || b.user.id !== boot.value?.user.id)) {
+      session++;
+      setToken((ours = token));
+      applyBootstrap(b);
+      await loadProducts();
+      signedIn.value = true;
+    }
+    return;
+  }
   const sent = (data as { synced?: typeof synced.value } | null)?.synced;
   if (sent) {
     synced.value = { ...synced.value, ...sent };
@@ -329,23 +360,30 @@ export async function enqueue(order: QueuedOrder) {
   await (await db()).put('queue', order);
   // The sale is saved now; a failure past here must not tell the cashier it wasn't.
   await queueChanged().catch(() => {});
-  void flushQueue();
+  void flushQueue(true);
 }
 
 let flushing: Promise<void> | null = null;
 let again = false;
+let flushFailures = 0;
+let flushBackoffUntil = 0;
 
-export function flushQueue() {
+export function flushQueue(force = false) {
+  if (force) flushBackoffUntil = 0;
   // A sale queued or retried mid-flush missed that pass, so it gets another rather than waiting for the timer.
-  if (flushing) again = true;
-  flushing ??= (async () => {
+  if (flushing) {
+    again = true;
+    return flushing;
+  }
+  if (!force && Date.now() < flushBackoffUntil) return Promise.resolve();
+  flushing = (async () => {
     try {
       do {
         again = false;
         // One flush at a time across tabs too, so two tabs never send the same sale at once. A failed pass
         // leaves the queue for the next one.
         await (navigator.locks ? navigator.locks.request('shoptill-flush', doFlush) : doFlush()).catch(() => {});
-      } while (again);
+      } while (again && Date.now() >= flushBackoffUntil);
     } finally {
       flushing = null;
     }
@@ -369,10 +407,14 @@ async function doFlush() {
   await loadQueue();
   const taken = stockTaken;
   let waits = false;
+  let unauthorized = false;
+  let transientFailure = false;
   for (const item of queue.value.filter((q) => q.status === 'pending')) {
     try {
       const order: Order | null = await track(api.createOrder(item.payload));
       if (!order?.id) throw new ApiError('The shop sent back an empty reply.', 502, 'empty_reply');
+      flushFailures = 0;
+      flushBackoffUntil = 0;
       synced.value = { ...synced.value, [item.client_id]: { id: order.id, number: order.number } };
       const sent = await updateQueued(d, item.client_id, () => null);
       // Off the queue and onto the stock in the same tick, so the sale is never counted twice or not at all.
@@ -388,25 +430,44 @@ async function doFlush() {
         );
       }
     } catch (e) {
-      // Only ShopTill's own refusals are final; a 5xx, proxy page or security plugin block may clear up.
-      const refused = e instanceof ApiError && e.status >= 400 && e.status < 500 && ![401, 429].includes(e.status) && e.code.startsWith('shoptill_') && e.code !== 'shoptill_in_progress';
+      // Deterministic 400/422 validation errors and ShopTill's own refusals are final; 401/403/409/429/5xx may clear up.
+      const refused =
+        e instanceof ApiError &&
+        e.code !== 'shoptill_in_progress' &&
+        (e.status === 400 ||
+          e.status === 422 ||
+          (e.status >= 400 && e.status < 500 && ![401, 429].includes(e.status) && e.code.startsWith('shoptill_')));
       const error = e instanceof Error ? e.message : String(e);
       await updateQueued(d, item.client_id, (q) => ({ ...q, status: refused ? 'failed' : 'pending', error, attempts: q.attempts + 1 }));
       if (refused) notify(`A sale could not be saved: ${error}`, 'error');
-      // Keep the reason on the queued sale even when nothing else will get through this pass.
-      if (!(e instanceof ApiError) || [401, 429].includes(e.status)) break;
+      if (e instanceof ApiError && e.status === 401) {
+        unauthorized = true;
+        break;
+      }
+      // Keep the reason on the queued sale and back off on rate limits, outages, or network errors.
+      if (!(e instanceof ApiError) || e.status === 429 || e.status >= 500) {
+        transientFailure = true;
+        break;
+      }
     }
   }
+  if (transientFailure) {
+    flushFailures++;
+    flushBackoffUntil = Date.now() + Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (flushFailures - 1));
+  }
   await queueChanged();
-  // A sale saved on an earlier try whose reply was lost may already be in the stock this took it off.
-  if (stockTaken !== taken) await pollStock().catch(() => {});
-  if (waits) await pollToPack().catch(() => {});
+  if (!unauthorized && signedIn.value) {
+    // A sale saved on an earlier try whose reply was lost may already be in the stock this took it off.
+    if (stockTaken !== taken) await pollStock().catch(() => {});
+    if (waits) await pollToPack().catch(() => {});
+  }
 }
 
 export async function retryQueued(clientId: string) {
   if (!(await updateQueued(await db(), clientId, (q) => ({ ...q, status: 'pending', error: undefined })))) return;
+  flushFailures = 0;
   await queueChanged();
-  await flushQueue();
+  await flushQueue(true);
 }
 
 export async function discardQueued(clientId: string) {
@@ -435,7 +496,10 @@ export function startBackgroundSync() {
   started = true;
   const quietly = (fn: () => Promise<unknown>) => () => void fn().catch(() => {});
   // With nothing to send a flush makes no request, and the till would read offline until the next poll.
-  window.addEventListener('online', quietly(() => flushQueue().then(pollStock)));
+  window.addEventListener('online', () => {
+    flushFailures = 0;
+    quietly(() => flushQueue(true).then(pollStock))();
+  });
   window.addEventListener('offline', () => markOnline(false));
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel('shoptill');

@@ -3,7 +3,7 @@
 # This file is distributed under the GPL v2 or later.
 msgid ""
 msgstr ""
-"POT-Creation-Date: 2026-10-07 01:37+0000\n"
+"POT-Creation-Date: 2026-12-10 15:55+0000\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -33,10 +33,6 @@ msgid "%s of the refund came off what the customer owed."
 msgstr ""
 
 #: includes/class-orders.php
-msgid "%s was sold at a changed price by an account that may not change prices; the sale is kept as charged."
-msgstr ""
-
-#: includes/class-orders.php
 msgid "%s was taken off sale before this sale synced."
 msgstr ""
 
@@ -52,10 +48,6 @@ msgstr ""
 msgid "A delivery needs a street, a town and a country the shop delivers to."
 msgstr ""
 
-#: includes/class-orders.php
-msgid "A discount was given by an account that may not change prices; the sale is kept as charged."
-msgstr ""
-
 #: includes/class-rest.php
 msgid "A valid email address is required."
 msgstr ""
@@ -66,6 +58,10 @@ msgstr ""
 
 #: includes/class-settings.php
 msgid "Admin new-order emails"
+msgstr ""
+
+#: includes/class-rest.php
+msgid "An account with that email address already exists."
 msgstr ""
 
 #: includes/class-rest.php
@@ -86,6 +82,10 @@ msgstr ""
 
 #: includes/class-auth.php
 msgid "Application passwords are turned off on this site. They need HTTPS, and no security plugin blocking them."
+msgstr ""
+
+#: includes/class-settings.php
+msgid "Ask for tips"
 msgstr ""
 
 #: includes/class-orders.php
@@ -137,15 +137,15 @@ msgid "Completed"
 msgstr ""
 
 #: includes/class-orders.php
-msgid "Coupon "%s" can only be used on its own."
+msgid "Coupon \"%s\" can only be used on its own."
 msgstr ""
 
 #: includes/class-orders.php
-msgid "Coupon "%s" does not exist."
+msgid "Coupon \"%s\" does not exist."
 msgstr ""
 
 #: includes/class-orders.php
-msgid "Coupon "%s" is limited per customer. Choose the customer first."
+msgid "Coupon \"%s\" is limited per customer. Choose the customer first."
 msgstr ""
 
 #: includes/class-orders.php
@@ -189,7 +189,15 @@ msgid "Enter the cash counted as an amount."
 msgstr ""
 
 #: includes/class-orders.php
+msgid "Every line must be an item."
+msgstr ""
+
+#: includes/class-orders.php
 msgid "Every line needs a quantity above zero."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Every payment needs a finite amount."
 msgstr ""
 
 #: includes/class-settings.php
@@ -224,16 +232,24 @@ msgstr ""
 msgid "It's a new day. Open today's report to record cash."
 msgstr ""
 
+#: includes/class-orders.php
+msgid "Item quantities and amounts must be finite numbers, zero or more."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Items must be sent as a list."
+msgstr ""
+
 #: includes/class-admin.php
 msgid "Keep this product off the POS. It still sells online."
 msgstr ""
 
 #: includes/class-settings.php
-msgid "Label for "Other""
+msgid "Label for \"Other\""
 msgstr ""
 
 #: includes/class-settings.php
-msgid "Let accounts that cannot edit products change an item\'s price or discount it at the till."
+msgid "Let accounts that cannot edit products change an item's price or discount it at the till."
 msgstr ""
 
 #: includes/class-settings.php
@@ -241,7 +257,7 @@ msgid "Let every till user give refunds, not only administrators and shop manage
 msgstr ""
 
 #: includes/class-settings.php
-msgid "Let the till put a sale on a customer\'s account. The order stays on hold until it is paid off at the till."
+msgid "Let the till put a sale on a customer's account. The order stays on hold until it is paid off at the till."
 msgstr ""
 
 #: includes/class-settings.php
@@ -250,6 +266,10 @@ msgstr ""
 
 #: includes/class-settings.php
 msgid "Logo URL"
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Made on %s after that register day was closed, so it is dated today."
 msgstr ""
 
 #: includes/class-orders.php
@@ -262,6 +282,14 @@ msgstr ""
 
 #: includes/class-orders.php
 msgid "Missing or malformed client_id."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Needs manager review: %s was sold at a changed price by an account that may not change prices; the sale is kept on hold."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Needs manager review: a discount was given by an account that may not change prices; the sale is kept on hold."
 msgstr ""
 
 #: includes/class-catalog.php
@@ -288,6 +316,10 @@ msgstr ""
 msgid "Nothing to pay"
 msgstr ""
 
+#: includes/class-settings.php
+msgid "Offer a tip on the charge screen as preset percentages. The tip goes on the order as a fee and into the day's takings."
+msgstr ""
+
 #: includes/class-orders.php
 msgid "On account"
 msgstr ""
@@ -310,6 +342,10 @@ msgstr ""
 
 #: includes/class-rest.php
 msgid "Only staff who can edit users can change a customer's email."
+msgstr ""
+
+#: includes/class-rest.php
+msgid "Only staff who can edit users can edit customer details."
 msgstr ""
 
 #: includes/class-admin.php
@@ -457,11 +493,15 @@ msgid "Send WooCommerce order emails to customers for POS sales. Receipts can st
 msgstr ""
 
 #: includes/class-settings.php
-msgid "Send the "New order" admin email for POS sales."
+msgid "Send the \"New order\" admin email for POS sales."
 msgstr ""
 
 #: includes/class-settings.php
 msgid "ShopTill"
+msgstr ""
+
+#: includes/class-auth.php
+msgid "ShopTill device sign-in is not supported on WordPress Multisite. Use a single-site installation and revoke any existing ShopTill application passwords before converting a site to Multisite."
 msgstr ""
 
 #: includes/class-settings.php
@@ -478,6 +518,10 @@ msgstr ""
 
 #: includes/class-orders.php
 msgid "Split: %s"
+msgstr ""
+
+#: includes/class-catalog.php
+msgid "Standard"
 msgstr ""
 
 #: includes/class-settings.php
@@ -506,10 +550,6 @@ msgstr ""
 
 #: includes/class-reports.php
 msgid "That day hasn't come yet."
-msgstr ""
-
-#: includes/class-rest.php
-msgid "That email address cannot be used for a customer."
 msgstr ""
 
 #: includes/class-rest.php
@@ -545,6 +585,10 @@ msgstr ""
 msgid "The order status could not be changed."
 msgstr ""
 
+#: includes/class-catalog.php
+msgid "The previous stock must be a number."
+msgstr ""
+
 #: includes/class-orders.php
 msgid "The register this sale was taken on has since been removed."
 msgstr ""
@@ -577,8 +621,8 @@ msgstr ""
 msgid "The till showed a total of %1$s; WooCommerce calculated %2$s."
 msgstr ""
 
-#: includes/class-auth.php
-msgid "This account is not allowed to use the POS."
+#: includes/class-orders.php
+msgid "The tip must be a number, zero or more."
 msgstr ""
 
 #: includes/class-rest.php
@@ -587,6 +631,10 @@ msgstr ""
 
 #: includes/class-orders.php
 msgid "This order has not been paid yet. Take the payment here, or mark it paid in WooCommerce once the money arrives."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Tip"
 msgstr ""
 
 #: includes/class-auth.php

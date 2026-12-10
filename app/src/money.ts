@@ -1,4 +1,5 @@
 import type { Currency } from './api';
+import { phpRound } from './totals';
 
 let currency: Currency = {
   code: 'USD',
@@ -62,16 +63,25 @@ export function parseAmount(input: string): number {
 
 /** Round amounts a customer is likely to hand over for a given amount due, scaled to the size of the sum. */
 export function quickCash(due: number): number[] {
-  const unit = 10 ** Math.max(0, Math.floor(Math.log10(due)) - 2);
+  if (!Number.isFinite(due) || due <= 0) return [];
   const out = new Set<number>([due]);
-  for (const n of [5, 10, 20, 50, 100]) {
-    const up = Math.ceil(due / (n * unit)) * n * unit;
+  const unit = due < 1 ? 1 : 10 ** Math.max(0, Math.floor(Math.log10(due)) - 2);
+  const steps =
+    due <= 1
+      ? currency.decimals > 0
+        ? [0.5, 1, 2, 5, 10, 20]
+        : [1, 2, 5, 10, 20, 50]
+      : currency.decimals === 0
+        ? [5, 10, 20, 50, 100, 500, 1000, 5000, 10000]
+        : [5, 10, 20, 50, 100];
+  for (const n of steps) {
+    const step = n * unit;
+    const up = phpRound(Math.ceil(due / step) * step, currency.decimals);
     if (up > due) out.add(up);
   }
   return [...out].sort((a, b) => a - b).slice(0, 5);
 }
 
 export function round(amount: number): number {
-  const f = 10 ** currency.decimals;
-  return Math.round((amount + Number.EPSILON) * f) / f;
+  return phpRound(amount, currency.decimals);
 }

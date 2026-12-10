@@ -14,12 +14,12 @@
   --muted: #5b6472;
   --line: #e3e7ee;
   --line-strong: #cdd4e0;
-  --accent: #0891b2;
+  --accent: #0e7490;
   --accent-text: #ffffff;
   /* Buttons filled with the accent; white text needs the darker cyan in both themes. */
-  --accent-fill: #0891b2;
+  --accent-fill: #0e7490;
   /* The money button: charge, take payment. */
-  --charge: linear-gradient(135deg, #059669, #10b981);
+  --charge: linear-gradient(135deg, #047857, #059669);
   --charge-glow: rgb(16 185 129 / 0.3);
   /* Text on a danger or warning fill. */
   --on-fill: #ffffff;
@@ -51,6 +51,8 @@
   --line: rgb(148 163 184 / 0.16);
   --line-strong: rgb(148 163 184 / 0.3);
   --accent: #22d3ee;
+  --accent-fill: #22d3ee;
+  --accent-text: #04120c;
   --danger: #f87171;
   --ok: #34d399;
   --warn: #fbbf24;
@@ -86,18 +88,22 @@
 
 [data-theme='dark'][data-accent='violet'] {
   --accent: #a78bfa;
+  --accent-fill: #a78bfa;
 }
 
 [data-theme='dark'][data-accent='magenta'] {
   --accent: #f472b6;
+  --accent-fill: #f472b6;
 }
 
 [data-theme='dark'][data-accent='amber'] {
   --accent: #fbbf24;
+  --accent-fill: #fbbf24;
 }
 
 [data-theme='dark'][data-accent='blue'] {
   --accent: #60a5fa;
+  --accent-fill: #60a5fa;
 }
 
 /*
@@ -105,12 +111,14 @@
   ways: deepened for the light theme's text, lifted for the dark theme's.
 */
 [data-accent='custom'] {
-  --accent: color-mix(in srgb, var(--accent-custom, #0891b2) 80%, #04121c);
-  --accent-fill: color-mix(in srgb, var(--accent-custom, #0891b2) 68%, #001018);
+  --accent: color-mix(in srgb, var(--accent-custom, #0e7490) 80%, #04121c);
+  --accent-fill: color-mix(in srgb, var(--accent-custom, #0e7490) 68%, #001018);
 }
 
 [data-theme='dark'][data-accent='custom'] {
   --accent: color-mix(in srgb, var(--accent-custom, #22d3ee) 82%, #eaf6ff);
+  --accent-fill: color-mix(in srgb, var(--accent-custom, #0e7490) 68%, #001018);
+  --accent-text: #ffffff;
 }
 
 /*
@@ -120,9 +128,7 @@
 */
 [data-theme='dark'][data-black='true'] {
   --bg: #000;
-  --bg-glow:
-    radial-gradient(1200px 500px at 85% -10%, rgb(34 211 238 / 0.05), transparent 60%),
-    radial-gradient(1000px 600px at -10% 110%, rgb(129 140 248 / 0.04), transparent 55%);
+  --bg-glow: none;
   --panel: #04070d;
   --panel-glass: rgb(4 7 13 / 0.8);
   --tile: #090e17;
@@ -361,15 +367,6 @@ label.check input {
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 
-.toggle button.active,
-.tabs button.active,
-.chip.active,
-.method.active {
-  background: var(--accent-fill);
-  color: var(--accent-text);
-  border-color: var(--accent-fill);
-}
-
 .stepper {
   display: flex;
   align-items: center;
@@ -447,6 +444,21 @@ label.check input {
   margin: 0;
 }
 
+.password-field {
+  display: flex;
+  gap: 0.4rem;
+  align-items: stretch;
+}
+
+.password-field input {
+  flex: 1;
+}
+
+.password-field button {
+  flex: 0 0 auto;
+  padding-inline: 0.75rem;
+}
+
 /* Shell */
 .app {
   display: flex;
@@ -483,13 +495,10 @@ label.check input {
 }
 
 .topbar nav button.active {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
   color: var(--accent);
   font-weight: 600;
-}
-
-[data-theme='dark'] .topbar nav button.active {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .topbar nav button.badge {
@@ -622,10 +631,10 @@ body.dragging-cart {
 .toggle button.active,
 .tabs button.active,
 .method.active {
-  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent), 0 4px 14px color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--accent-fill);
+  color: var(--accent-text);
+  border-color: var(--accent-fill);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-fill) 35%, transparent), 0 4px 14px color-mix(in srgb, var(--accent-fill) 18%, transparent);
 }
 
 .grid {
@@ -694,6 +703,10 @@ body.dragging-cart {
 
 .tile:not(:disabled):hover img {
   transform: scale(1.05);
+}
+
+.tile.restock {
+  opacity: 0.65;
 }
 
 /* The scrim the name and price sit on. */
@@ -1014,9 +1027,7 @@ body.dragging-cart {
 }
 
 .modal {
-  background: var(--panel-glass);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: var(--panel);
   border: 1px solid var(--line-strong);
   border-radius: 20px;
   width: min(480px, 100%);
@@ -1161,6 +1172,38 @@ p.saving {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.checkout-summary {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.75rem;
+}
+
+.checkout-summary summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.9rem;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.checkout-summary ul {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+}
+
+.checkout-summary li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
 
 .methods {
@@ -1394,7 +1437,7 @@ p.saving {
   flex: 0 0 auto;
 }
 
-.order-list .row-button > span:first-child,
+.order-list .row-button > span:first-of-type,
 .order-list .row-button > strong:last-child {
   flex: 1;
 }

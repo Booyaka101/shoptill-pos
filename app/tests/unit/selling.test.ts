@@ -112,4 +112,31 @@ describe('selling against stock', () => {
     expect(sellCode('0036000291452')).toBe(true);
     expect(inCart()).toBe(2);
   });
+
+  it('uses parent name, enforces sold_individually, and checks stock room on prefix-29 weighed/priced scans', () => {
+    const parent: Product = { ...milk, id: 20, type: 'variable', name: 'Cheddar Cheese', sku: '' };
+    const wedge: Product = { ...milk, id: 21, type: 'variation', parent_id: 20, name: '250g wedge', sku: '12345', stock_quantity: 1, sold_individually: true };
+    products.value = new Map([
+      [parent.id, parent],
+      [wedge.id, wedge],
+    ]);
+    expect(sellCode('2912345012507')).toBe(true);
+    expect(cart.value.lines[0].name).toBe('Cheddar Cheese');
+    expect(cart.value.lines[0].price).toBe(12.5);
+
+    // Second scan blocked by sold_individually.
+    expect(sellCode('2912345012507')).toBe(true);
+    expect(cart.value.lines).toHaveLength(1);
+    expect(toast.value?.text).toBe('250g wedge is sold one at a time.');
+
+    // Out-of-stock prefix-29 scan blocked by room() check.
+    cart.value = emptyCart();
+    products.value = new Map([
+      [parent.id, parent],
+      [wedge.id, { ...wedge, sold_individually: false, stock_quantity: 0 }],
+    ]);
+    expect(sellCode('2912345012507')).toBe(true);
+    expect(cart.value.lines).toHaveLength(0);
+    expect(toast.value?.text).toBe('250g wedge is out of stock.');
+  });
 });

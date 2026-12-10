@@ -1,12 +1,12 @@
 import { useState } from 'preact/hooks';
 import { config } from '../api';
 import { clearAll } from '../db';
-import { connectPrinter, escposReceipt, kick, printer, printBytes, resumePrinter } from '../escpos';
+import { connectPrinter, escposReceipt, kick, printer, printBytes } from '../escpos';
 import { idleSignout, kiosk } from '../kiosk';
 import { ACCENTS, accent, accentCustom, density, haptics, solid, sounds, textSize, trueBlack } from '../prefs';
 import { boot, lastSync, pendingCount, products, register, syncing, theme } from '../state';
 import { chooseRegister, loadQueue, pollStock, signOut, syncCatalogue } from '../sync';
-import { Spinner } from '../ui';
+import { confirmAction, Spinner } from '../ui';
 
 export function Settings() {
   const [message, setMessage] = useState('');
@@ -26,15 +26,25 @@ export function Settings() {
   // Read from the device, not this tab's copy: another tab may have queued sales since.
   const logout = async () => {
     const pending = (await loadQueue()).length;
-    if (pending && !confirm(`${pending} sale${pending === 1 ? ' has' : 's have'} not synced yet. They stay on this device and sync after the next sign-in. Sign out?`)) return;
+    if (
+      pending &&
+      !(await confirmAction(`${pending} sale${pending === 1 ? ' has' : 's have'} not synced yet. They stay on this device and sync after the next sign-in. Sign out?`, {
+        title: 'Unsynced sales',
+        confirmLabel: 'Sign out',
+      }))
+    ) {
+      return;
+    }
     await signOut();
   };
 
   const reset = async () => {
-    const unsynced = () => alert('Sync or discard the unsynced sales first.');
-    if ((await loadQueue()).length) return unsynced();
-    if (!confirm('Remove all shop data from this device and sign out?')) return;
-    if (!(await clearAll())) return unsynced();
+    const unsynced = () => confirmAction('Sync or discard the unsynced sales first.', { title: 'Unsynced sales', alert: true });
+    if ((await loadQueue()).length) return void (await unsynced());
+    if (!(await confirmAction('Remove all shop data from this device and sign out?', { title: 'Remove shop data', confirmLabel: 'Remove data', danger: true }))) {
+      return;
+    }
+    if (!(await clearAll())) return void (await unsynced());
     await signOut();
     location.reload();
   };

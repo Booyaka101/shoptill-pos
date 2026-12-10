@@ -4,7 +4,7 @@ import { api, config, type Order } from '../api';
 import { listenForScans } from '../barcode';
 import type { Receipt } from '../db';
 import { kick, printReceipt as thermal, printer } from '../escpos';
-import { money, round } from '../money';
+import { decimals, money, round } from '../money';
 import { sellCode } from '../selling';
 import { boot, online, queue } from '../state';
 import { shopDateTime } from '../time';
@@ -22,6 +22,12 @@ const receiptStore = () => ({
   address: boot.value?.store.address,
   footer: boot.value?.store.footer || undefined,
 });
+
+/** Prints through the connected thermal printer when available, falling back to the browser dialog. */
+export async function printOrThermal(r: Receipt) {
+  if (printer.connected.value && (await thermal(r, receiptStore()))) return;
+  await printReceipt(r);
+}
 
 export async function printReceipt(r: Receipt) {
   endPrint();
@@ -136,7 +142,7 @@ export function ReceiptView({ r }: { r: Receipt }) {
           </div>
           {(l.meta || (store?.show_sku && l.sku)) && <div class="sub">{[l.meta, store?.show_sku ? l.sku : ''].filter(Boolean).join(' · ')}</div>}
           {l.qty > 1 && !r.gift && <div class="sub">@ {money(l.unit)}</div>}
-          {l.discount > 0.001 && !r.gift && <div class="sub">Discount −{money(l.discount)}</div>}
+          {l.discount > 10 ** -(decimals() + 1) && !r.gift && <div class="sub">Discount −{money(l.discount)}</div>}
         </div>
       ))}
       {!r.gift && <Takings r={r} />}
@@ -159,7 +165,7 @@ function Takings({ r }: { r: Receipt }) {
         <span>Subtotal</span>
         <span>{money(r.subtotal)}</span>
       </div>
-      {r.discount > 0.001 && (
+      {r.discount > 10 ** -(decimals() + 1) && (
         <div class="row">
           <span>Discount{r.coupons.length ? ` (${r.coupons.map((c) => c.code).join(', ')})` : ''}</span>
           <span>−{money(r.discount)}</span>
@@ -308,12 +314,6 @@ export function SaleDone({ receipt, change, onClose }: { receipt: Receipt; chang
       }),
     [],
   );
-  // A thermal printer answers instantly and kicks the drawer on cash sales;
-  // without one the browser's print dialog takes over, as it always did.
-  const print = async () => {
-    if (printer.connected.value && (await thermal(receipt, receiptStore()))) return;
-    void printReceipt(receipt);
-  };
   return (
     <Modal
       title="Sale complete"
@@ -321,8 +321,8 @@ export function SaleDone({ receipt, change, onClose }: { receipt: Receipt; chang
       wide
       footer={
         <>
-          <button onClick={() => void print()}>{printer.connected.value ? 'Print' : 'Print receipt'}</button>
-          <button onClick={() => printReceipt({ ...receipt, gift: true })}>Gift receipt</button>
+          <button onClick={() => void printOrThermal(receipt)}>{printer.connected.value ? 'Print' : 'Print receipt'}</button>
+          <button onClick={() => void printOrThermal({ ...receipt, gift: true })}>Gift receipt</button>
           <button onClick={() => setEmailing(true)}>Email receipt</button>
           <button class="primary" onClick={onClose} autofocus>
             New sale

@@ -1,5 +1,5 @@
 // A spreadsheet opens a cell starting with one of these as a formula.
-const FORMULA = /^[=+\-@\t\r]/;
+const FORMULA = /^\s*[=+\-@\t\r]/;
 
 function cell(v: string | number) {
   if (typeof v === 'number') return String(v);

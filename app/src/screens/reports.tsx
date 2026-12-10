@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, NetworkError, type CashMove, type DrawerClose, type Summary } from '../api';
 import { toCsv } from '../csv';
-import { money, parseAmount, round } from '../money';
+import { decimals, money, parseAmount, round } from '../money';
 import { boot, failedCount, online, pendingCount, register } from '../state';
 import { shopDay, shopTime } from '../time';
 import { shopNow } from '../sync';
@@ -108,8 +108,16 @@ function Breakdown({
 const registerName = (id: string) => boot.value?.registers.find((r) => r.id === id)?.name ?? id;
 const time = (at: number) => shopTime(at);
 
-function CloseLine({ c }: { c: DrawerClose }) {
-  const off = Math.abs(c.difference) >= 0.005;
+function CloseLine({ c, blind = false }: { c: DrawerClose; blind?: boolean }) {
+  const halfUnit = 0.5 * 10 ** -decimals();
+  const off = Math.abs(c.difference) >= halfUnit;
+  if (blind) {
+    return (
+      <p>
+        {registerName(c.register_id)}: {money(c.counted)} counted, {money(c.float)} of it float, by {c.cashier_name} at {time(c.at)}.
+      </p>
+    );
+  }
   return (
     <p>
       {registerName(c.register_id)}: {money(c.counted)} counted against {money(c.expected)} expected, {money(c.float)} of it float, by {c.cashier_name} at{' '}
@@ -216,13 +224,18 @@ export function Reports() {
   // Here rather than in the count form, which unmounts while a recount reloads the numbers or the connection drops.
   const [float, setFloat] = useState('');
   const [counted, setCounted] = useState('');
+  const [blind, setBlind] = useState(false);
+  const [closedThisView, setClosedThisView] = useState(false);
   // Refused sales are missing from the numbers too, until someone retries or discards them.
   const unsent = pendingCount.value + failedCount.value;
   const [error, setError] = useState('');
   const [loads, setLoads] = useState(0);
 
   // A reload after a count keeps the old numbers up, so the forms and what was typed in them stay.
-  useEffect(() => setData(null), [date, scope]);
+  useEffect(() => {
+    setData(null);
+    setClosedThisView(false);
+  }, [date, scope]);
   useEffect(() => {
     if (!online.value) return;
     let current = true;
@@ -349,7 +362,7 @@ export function Reports() {
                   </span>
                   <strong>{money(data.totals.profit!)}</strong>
                 </div>
-                {data.totals.uncosted! > 0.005 && (
+                {data.totals.uncosted! > 0.5 * 10 ** -decimals() && (
                   <div>
                     <span>Sold without a cost</span>
                     <strong>{money(data.totals.uncosted!)}</strong>
@@ -413,7 +426,7 @@ export function Reports() {
           </table>
           <Breakdown head={['Product', 'Sold']} withCost={data.by_product.some((p) => p.cost !== undefined)} rows={data.by_product.map((p) => ({ key: p.key, name: p.name, count: p.qty, refunded: p.refunded, sales: p.sales, cost: p.cost, uncosted: p.uncosted }))} />
           <Breakdown head={['Cashier', 'Transactions']} rows={data.by_cashier.map((c) => ({ key: c.id, name: c.name, count: c.orders, sales: c.sales }))} />
-          {(cash || data.cash_moves.length > 0) && (
+          {(cash || data.cash_moves.length > 0) && (!blind || closedThisView) && (
             <p>
               Cash expected in the drawer from sales{data.cash_moves.length > 0 && ' and cash paid in and out'}:{' '}
               <strong>{money((cash ? cash.sales - cash.refunds : 0) + moved)}</strong> (plus your opening float).
@@ -423,11 +436,34 @@ export function Reports() {
             <MoveLine key={i} m={m} />
           ))}
           {data.closes.map((c, i) => (
-            <CloseLine key={i} c={c} />
+            <CloseLine key={i} c={c} blind={blind && !closedThisView} />
           ))}
           {scope === 'register' && data.date === today() && <CashMoveForm date={data.date} onSaved={() => setLoads((n) => n + 1)} />}
           {scope === 'register' && (
-            <DrawerCount date={data.date} float={float} setFloat={setFloat} counted={counted} setCounted={setCounted} onSaved={() => setLoads((n) => n + 1)} />
+            <>
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={blind}
+                  onChange={(e) => {
+                    setBlind(e.currentTarget.checked);
+                    setClosedThisView(false);
+                  }}
+                />
+                Blind close (hide expected cash until counted)
+              </label>
+              <DrawerCount
+                date={data.date}
+                float={float}
+                setFloat={setFloat}
+                counted={counted}
+                setCounted={setCounted}
+                onSaved={() => {
+                  setClosedThisView(true);
+                  setLoads((n) => n + 1);
+                }}
+              />
+            </>
           )}
         </div>
       )}

@@ -52,12 +52,27 @@ export function sell(p: Product) {
 
 /** Adds a product a scale label priced or weighed, overriding what the shelf says. */
 function sellWeighed(p: Product, qty?: number, price?: number) {
-  const line: CartLine = { ...lineFromProduct(p), ...(price !== undefined ? { price, listPrice: null } : {}) };
-  if (qty !== undefined) {
-    if (qty <= 0) return notify(`The label on ${p.name} says it weighs nothing.`, 'error');
-    if (room(p, cart.value.lines) < qty) return notify(`That much ${p.name} is not in stock.`, 'error');
-    line.qty = qty;
+  if (p.sold_individually && cart.value.lines.some((l) => l.productId === p.id)) {
+    notify(`${p.name} is sold one at a time.`, 'error');
+    return;
   }
+  const need = qty ?? 1;
+  if (qty !== undefined && qty <= 0) {
+    notify(`The label on ${p.name} says it weighs nothing.`, 'error');
+    return;
+  }
+  if (room(p, cart.value.lines) < need) {
+    if (qty !== undefined) {
+      notify(`That much ${p.name} is not in stock.`, 'error');
+    } else {
+      const holder = stockHolder(p.id);
+      const inCart = cart.value.lines.some((l) => l.productId && stockHolder(l.productId) === holder);
+      notify(inCart ? `No more ${p.name} in stock.` : `${p.name} is out of stock.`, 'error');
+    }
+    return;
+  }
+  const parent = p.type === 'variation' ? products.value.get(p.parent_id) : undefined;
+  const line: CartLine = { ...lineFromProduct(p, parent), qty: need, ...(price !== undefined ? { price, listPrice: null } : {}) };
   cart.value = { ...cart.value, lines: [...cart.value.lines, line] };
 }
 

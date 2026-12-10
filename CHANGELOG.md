@@ -1,17 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-10)
 
-- Preserve POS manual line discounts when WooCommerce adds, removes or recalculates coupons, applying them after coupon discounts and before taxes are saved. Repeated recalculation does not compound discounts; ordinary line edits and non-POS order behavior are unchanged. Store net discount amounts on new sales and use recorded tax terms for older orders.
-- Apply stock counts as atomic adjustments through WooCommerce, preserving sales that land during a count save, including stock shared by variations. Reject malformed stock baselines before saving any accompanying changes.
-- Refuse new POS device credentials on unsupported WordPress Multisite installations and reject existing till tokens where ShopTill is active. Existing tokens still need revoking before a site is converted to Multisite.
-- Add server coverage for short and long daylight-saving report days and an isolated WooCommerce/browser integration job in CI.
-- Keep small tips and other fees out of the product-sales rounding adjustment in daily reports.
-- Use the shop's named timezone for receipts, order times and the report date, including daylight-saving changes while a device stays signed in. Keep fixed-offset shops and older cached settings working.
-- Keep connection, sign-in and rate-limit failure reasons and attempt counts on queued sales without discarding them or stopping future retries.
-- Show tips separately in the daily report and CSV, matching the totals already returned by the server.
-- Update Vite and Vitest dependencies to clear the current dependency audit findings. Add queue and timezone regression tests.
-- Correct the known-limitations list to reflect existing USB thermal printing support.
+- Harden trust boundaries and idempotency in the REST backend: block live price overrides by unprivileged accounts, separate explicit offline payloads from clock-drift tolerance, flag unprivileged offline price or discount overrides for manager review, prevent backdating sales into closed register days, preserve pending orders that already saved `_shoptill_client_id`, and avoid persisting ghost pending orders during coupon previews.
+- Strengthen authentication and customer controls: normalize email logins before sanitization, add per-account login rate limiting alongside IP throttling with the `shoptill_client_ip` filter, return uniform `401` responses for non-POS accounts, enforce `only_customer()` uniformly, return `409 shoptill_customer_exists` on duplicate customer creation, and gate cashier customer edits behind `shoptill_cashier_edit_customers`.
+- Improve reporting and WooCommerce compatibility: track tips via `_shoptill_tip` metadata across translations, show tips separately in daily reports and CSVs, isolate tax-exclusive profit margins on costed items, exclude trashed orders from `web_refunds`, clear variation caches and transients on product updates, fix `Admin_Discount_Order` namespace matching, fix subdirectory plain-permalink redirects, and escape `window.SHOPTILL` JSON with `JSON_HEX_TAG | JSON_HEX_AMP`.
+- Preserve POS manual line discounts when WooCommerce adds, removes, or recalculates coupons, apply stock counts as atomic adjustments through WooCommerce, and reject new or existing till tokens on unsupported Multisite installs.
+- Improve financial math and currency parity: fix `round_at_subtotal` tax summing and delivery charge rounding, scale rounding checks and `0.005`/`0.001` tolerances for 0- and 3-decimal currencies (JPY, KWD), prevent negative `displayDiscount` when delivery is charged, and fix `quickCash()` suggestions.
+- Harden the offline PWA, hardware, and counter UX: fix the conditional `useMemo` hook crash in `LineEditor`, portal `Modal` to `document.body`, guard `Keypad` input against stale mount echoes, replace native `confirm()`/`alert()` dialogs with `<ConfirmHost />`, add multi-tab checkout locking (`navigator.locks` + `BroadcastChannel`), persist `requestIds()` in IndexedDB, handle offline retry backoff and 4xx validation errors, guard `idleSignout` offline, improve USB thermal receipt formatting and printer disconnect checks, add blind close toggles, and support recovering failed orders into the cart.
+- Meet WordPress Plugin Check requirements (0 errors, 0 warnings), refresh `shoptill.pot`, and expand CI to cover PHP 7.4/8.3/8.4, `WordPress/plugin-check-action@v1`, and WooCommerce legacy + HPOS Docker integration, parity, and Playwright E2E suites.
 
 ## 0.10.1 (2026-10-14)
 

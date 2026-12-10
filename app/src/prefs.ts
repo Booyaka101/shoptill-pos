@@ -47,8 +47,8 @@ export function startPrefs() {
     if (b !== undefined) trueBlack.value = b;
     if (o !== undefined) solid.value = o;
     if (h !== undefined) haptics.value = h;
-    // A window smaller than when the width was chosen gives the products their room back.
-    if (typeof w === 'number') cartWidth.value = Math.round(Math.min(Math.max(w, 320), window.innerWidth - 340));
+    // A window smaller than when the width was chosen gives the products their room back without inverting below 320px.
+    if (typeof w === 'number') cartWidth.value = Math.round(Math.min(Math.max(w, 320), Math.max(320, window.innerWidth - 340)));
     restored = true;
   });
 

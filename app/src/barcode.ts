@@ -1,7 +1,7 @@
 import type { Product } from './api';
 
 /** Keys closer together than this are a scanner, not a person. */
-export const SCAN_GAP = 50;
+export const SCAN_GAP = 80;
 
 const subscribers = new Set<(code: string) => void>();
 
@@ -23,9 +23,19 @@ let last = 0;
 // The field focused when the burst began, as it was, so a scan typed over its selected text can be undone.
 let before: { field: HTMLInputElement | HTMLTextAreaElement; value: string } | null = null;
 
+function restoreBefore() {
+  if (before && before.field.value !== before.value) {
+    before.field.value = before.value;
+    before.field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
 function onKey(e: KeyboardEvent) {
   const now = performance.now();
-  if (now - last > SCAN_GAP) buffer = '';
+  if (now - last > SCAN_GAP) {
+    buffer = '';
+    before = null;
+  }
   last = now;
   // Scanners can be set to end the code with Enter or Tab; a person can't type this fast either way.
   if (e.key === 'Enter' || e.key === 'Tab') {
@@ -34,17 +44,23 @@ function onKey(e: KeyboardEvent) {
       e.preventDefault();
       e.stopPropagation();
       // The scanner also typed into whatever field had focus; put it back.
-      if (before && before.field.value !== before.value) {
-        before.field.value = before.value;
-        before.field.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+      restoreBefore();
       const code = buffer;
       [...subscribers].forEach((fn) => fn(code));
     }
     buffer = '';
+    before = null;
     return;
   }
-  if (e.key.length !== 1) return;
+  if (e.key.length !== 1) {
+    // Navigation/editing keys break a key burst (e.g. typing in search then ArrowDown + Enter on a tile).
+    if (e.key !== 'Shift' && e.key !== 'CapsLock') {
+      buffer = '';
+      before = null;
+      last = 0;
+    }
+    return;
+  }
   if (!buffer) before = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement ? { field: e.target, value: e.target.value } : null;
   buffer += e.key;
 }
@@ -99,14 +115,22 @@ interface Detector {
   detect(source: CanvasImageSource): Promise<{ rawValue: string }[]>;
 }
 
+interface DetectorCtor {
+  new (o: object): Detector;
+  getSupportedFormats?: () => Promise<string[]>;
+}
+
 export function cameraScanSupported() {
   return 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
 }
 
 /** Scans with the device camera until a code is read or `signal` aborts. */
 export async function scanWithCamera(video: HTMLVideoElement, signal: AbortSignal): Promise<string | null> {
-  const Ctor = (window as unknown as { BarcodeDetector: new (o: object) => Detector }).BarcodeDetector;
-  const detector = new Ctor({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'] });
+  const Ctor = (window as unknown as { BarcodeDetector: DetectorCtor }).BarcodeDetector;
+  const wanted = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'];
+  const supported = Ctor.getSupportedFormats ? await Ctor.getSupportedFormats().catch(() => wanted) : wanted;
+  const formats = wanted.filter((f) => supported.includes(f));
+  const detector = new Ctor({ formats: formats.length ? formats : wanted });
   const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
   try {
     video.srcObject = stream;
