@@ -409,6 +409,7 @@ final class Rest {
 			$customer->update_meta_data( self::tax_id_meta_key(), $fields['tax_id'] );
 		}
 		if ( array_key_exists( 'is_vat_exempt', $fields ) ) {
+			$customer->update_meta_data( 'is_vat_exempt', $fields['is_vat_exempt'] ? 'yes' : 'no' );
 			$customer->set_is_vat_exempt( (bool) $fields['is_vat_exempt'] );
 		}
 		foreach ( $fields['address'] ?? array() as $key => $value ) {
@@ -471,7 +472,7 @@ final class Rest {
 			'email'         => $c->get_email(),
 			'phone'         => $c->get_billing_phone(),
 			'tax_id'        => (string) $c->get_meta( self::tax_id_meta_key() ),
-			'is_vat_exempt' => (bool) $c->get_is_vat_exempt(),
+			'is_vat_exempt' => Orders::is_customer_vat_exempt( $c ),
 			'address'       => array_combine(
 				self::ADDRESS_FIELDS,
 				array_map(

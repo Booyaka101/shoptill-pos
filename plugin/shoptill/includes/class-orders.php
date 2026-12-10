@@ -50,13 +50,14 @@ final class Orders {
 	 * Validate coupons against a cart and report how much each one takes off each line, without saving anything.
 	 */
 	public static function preview( array $payload ) {
-		$cashier_id = self::cashier_id( $payload, $dummy_problems = array() );
-		$order      = new WC_Order();
+		$dummy_problems = array();
+		$dummy_rev      = false;
+		$cashier_id     = self::cashier_id( $payload, $dummy_problems );
+		$order          = new WC_Order();
 		$order->set_created_via( Plugin::SOURCE );
 		$order->set_prices_include_tax( wc_prices_include_tax() );
-		$customer   = self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
-		$dummy_rev  = false;
-		$exempt     = self::resolve_tax_exempt( $payload, $customer, $cashier_id, false, $dummy_problems, $dummy_rev );
+		$customer = self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
+		$exempt   = self::resolve_tax_exempt( $payload, $customer, $cashier_id, false, $dummy_problems, $dummy_rev );
 		if ( is_wp_error( $exempt ) ) {
 			return $exempt;
 		}
@@ -192,26 +193,34 @@ final class Orders {
 
 				self::record_idempotency( $client_id, 0, 'pending' );
 
-				$create = static function () use ( $client_id, $payload ) {
-					return self::create_unlocked( $client_id, $payload );
-				};
-
 				// Acquire deterministic per-SKU stock locks and per-coupon locks instead of one store-wide lock.
-				$resource_keys = array();
+				$resource_keys      = array();
+				$locked_product_ids = array();
 				if ( ! Settings::flag( 'allow_oversell', 'yes' ) ) {
 					foreach ( isset( $payload['lines'] ) ? (array) $payload['lines'] : array() as $line ) {
 						if ( is_array( $line ) && ! empty( $line['product_id'] ) ) {
-							$product         = wc_get_product( (int) $line['product_id'] );
-							$stock_id        = $product
+							$pid                  = (int) $line['product_id'];
+							$product              = wc_get_product( $pid );
+							$stock_id             = $product
 								? ( $product->managing_stock() ? $product->get_stock_managed_by_id() : $product->get_id() )
-								: (int) $line['product_id'];
-							$resource_keys[] = 'stock_' . $stock_id;
+								: $pid;
+							$resource_keys[]      = 'stock_' . $stock_id;
+							$locked_product_ids[] = $pid;
+							$locked_product_ids[] = $stock_id;
 						}
 					}
 				}
 				foreach ( self::coupon_codes( $payload ) as $code ) {
 					$resource_keys[] = 'coupon_' . md5( strtolower( $code ) );
 				}
+				$locked_product_ids = array_values( array_unique( array_filter( $locked_product_ids ) ) );
+
+				$create = static function () use ( $client_id, $payload, $locked_product_ids ) {
+					foreach ( $locked_product_ids as $pid ) {
+						Catalog::clear_product_cache_id( $pid );
+					}
+					return self::create_unlocked( $client_id, $payload );
+				};
 
 				$result = $resource_keys ? Locks::with_keys( $resource_keys, $create ) : $create();
 				if ( is_wp_error( $result ) ) {
@@ -664,11 +673,16 @@ final class Orders {
 			$shipping->set_method_id( 'shoptill_delivery' );
 			$shipping->set_method_title( __( 'Delivery', 'shoptill' ) );
 			$shipping->update_meta_data( '_shoptill_shipping_tax_class', $shipping_tax_class );
-			if ( $is_exempt ) {
-				$shipping->set_tax_status( 'none' );
-			}
 			// In the shop's price terms, like a line's price; the tax is worked out below.
 			$shipping->set_total( self::exclude_tax( $charge, $shipping_tax_class, true ) );
+			if ( $is_exempt ) {
+				$shipping->set_taxes(
+					array(
+						'total'    => array(),
+						'subtotal' => array(),
+					)
+				);
+			}
 			$order->add_item( $shipping );
 		}
 		$track_attempt = static function ( $new_order_id ) use ( $client_id ) {
@@ -852,7 +866,6 @@ final class Orders {
 				continue;
 			}
 			if ( $is_exempt ) {
-				$item->set_tax_status( 'none' );
 				$item->set_taxes(
 					array(
 						'total'    => array(),
@@ -1089,12 +1102,8 @@ final class Orders {
 				}
 				$subtotal = $untaxed ? $unit * $qty : self::exclude_tax( $unit * $qty, $tax_class );
 				$item->set_name( $name );
-				if ( $untaxed ) {
-					$item->set_tax_status( 'none' );
-					$item->set_tax_class( '' );
-				} else {
-					$item->set_tax_class( $tax_class );
-				}
+				// With no product behind it the line counts as taxable, and tax class '0' is how WooCommerce skips one.
+				$item->set_tax_class( $untaxed ? '0' : $tax_class );
 			}
 
 			$item->set_subtotal( $subtotal );
@@ -1196,12 +1205,19 @@ final class Orders {
 	}
 
 	/**
+	 * Whether a WooCommerce customer is VAT/tax-exempt.
+	 */
+	public static function is_customer_vat_exempt( \WC_Customer $customer ) {
+		return 'yes' === $customer->get_meta( 'is_vat_exempt' ) || (bool) $customer->get_is_vat_exempt();
+	}
+
+	/**
 	 * Resolves customer and per-sale tax exemption with capability checks.
 	 *
 	 * @return array{exempt: bool, reason: string, certificate: string}|WP_Error
 	 */
 	private static function resolve_tax_exempt( array $payload, $customer, $cashier_id, $offline, array &$problems, &$needs_review ) {
-		$customer_exempt = $customer instanceof \WC_Customer && $customer->get_is_vat_exempt();
+		$customer_exempt = $customer instanceof \WC_Customer && self::is_customer_vat_exempt( $customer );
 		$raw             = $payload['tax_exempt'] ?? null;
 		$requested       = null;
 		$reason          = '';

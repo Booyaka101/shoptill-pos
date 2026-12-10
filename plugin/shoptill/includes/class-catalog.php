@@ -389,14 +389,20 @@ final class Catalog {
 		return $value;
 	}
 
+	public static function clear_product_cache_id( $id ) {
+		$id = (int) $id;
+		if ( $id <= 0 ) {
+			return;
+		}
+		wp_cache_delete( $id, 'post_meta' );
+		wp_cache_delete( $id, 'posts' );
+		wp_cache_delete( 'product-' . $id, 'products' );
+		clean_post_cache( $id );
+		wc_delete_product_transients( $id );
+	}
+
 	private static function clear_product_caches( WC_Product $product ) {
-		$stock_id   = $product->get_stock_managed_by_id();
-		$product_id = $product->get_id();
-		wp_cache_delete( $stock_id, 'post_meta' );
-		wp_cache_delete( $product_id, 'post_meta' );
-		clean_post_cache( $stock_id );
-		clean_post_cache( $product_id );
-		wc_delete_product_transients( $stock_id );
-		wc_delete_product_transients( $product_id );
+		self::clear_product_cache_id( $product->get_stock_managed_by_id() );
+		self::clear_product_cache_id( $product->get_id() );
 	}
 }
