@@ -57,7 +57,7 @@ jobs:
       - run: npm audit --omit=dev
       - run: npm audit --audit-level=high
 
-  integration:
+  integration-matrix:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -157,6 +157,15 @@ jobs:
       - name: Stop test shop
         if: always()
         run: docker compose down
+
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    needs: [integration-matrix]
+    if: always()
+    steps:
+      - name: Verify all integration matrix jobs succeeded
+        run: test "${{ needs.integration-matrix.result }}" = "success"
 
   php:
     runs-on: ubuntu-latest
