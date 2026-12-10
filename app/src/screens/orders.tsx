@@ -799,7 +799,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
             setOrder(o);
             setDialog(null);
             const cn = o.credit_note ?? o.refunds[o.refunds.length - 1]?.credit_note;
-            if (cn) setCreditView({ order: o, creditNote: cn });
+            if (cn) notify(t('Credit note #{number} issued.', { number: cn.number }));
           }}
         />
       )}
@@ -807,11 +807,14 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
         <ExchangeModal
           order={order}
           onClose={() => setDialog(null)}
-          onDone={(nextOrder, cn, refundOrder) => {
+          onDone={(nextOrder, cn) => {
             setOrder(nextOrder);
             setDialog(null);
-            notify(t('Exchange completed as order #{number}.', { number: nextOrder.number }));
-            if (cn) setCreditView({ order: refundOrder ?? order, creditNote: cn });
+            notify(
+              cn
+                ? t('Exchange completed as order #{number} (credit note #{creditNote}).', { number: nextOrder.number, creditNote: cn.number })
+                : t('Exchange completed as order #{number}.', { number: nextOrder.number }),
+            );
           }}
         />
       )}
