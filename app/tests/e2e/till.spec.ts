@@ -1539,11 +1539,12 @@ test('opens, moves cash, and closes a register shift, and switches cashier by PI
     await page.getByLabel('Movement amount').fill('25');
     await page.getByLabel('Shift cash note').fill('Change bank');
     await page.getByRole('button', { name: 'Record shift move' }).click();
-    await expect(page.locator('.shift-bar')).toContainText('$125.00', { timeout: 15_000 });
+    await expect(page.locator('.shift-bar')).toContainText('Paid in $25.00', { timeout: 15_000 });
 
     await page.getByLabel('Shift counted cash').fill('125');
     await page.getByRole('button', { name: 'Close shift' }).click();
     await expect(page.locator('.shift-bar')).toContainText(/Shift #\d+ closed/, { timeout: 15_000 });
+    await expect(page.locator('.shift-bar')).toContainText('Expected $125.00');
     await expect(page.locator('.shift-bar')).toContainText('Variance $0.00');
   } finally {
     wp('eval', "$u = get_user_by('login', 'cashier'); if ($u) { delete_user_meta($u->ID, '_shoptill_pin_hash'); } global $wpdb; $t = $wpdb->prefix . 'shoptill_shifts'; if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)) === $t) { $wpdb->query($wpdb->prepare(\"UPDATE {$t} SET status = 'closed', closed_at = %d WHERE register_id = %s AND status = 'open'\", time(), 'main')); }");

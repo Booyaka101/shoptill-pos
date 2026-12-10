@@ -339,6 +339,10 @@ function ShiftPanel({ registerId, onChanged }: { registerId: string; onChanged: 
     }
   };
 
+  const shiftExt = shift as (ShiftRecord & { paid_in?: number; paid_out?: number }) | null;
+  const paidIn = shiftExt?.paid_in ?? shift?.cash_in ?? 0;
+  const paidOut = shiftExt?.paid_out ?? shift?.cash_out ?? 0;
+
   return (
     <section class="shift-bar">
       <h3>{t('Register shift')}</h3>
@@ -373,6 +377,8 @@ function ShiftPanel({ registerId, onChanged }: { registerId: string; onChanged: 
           <p class="muted small">
             {t('Shift #{id} open', { id: shift.id })} · {t('Started {time}', { time: shopDateTime(shift.opened_at) })} ·{' '}
             {t('Float {amount}', { amount: money(shift.opening_float) })}
+            {paidIn > 0 && ` · ${t('Paid in {amount}', { amount: money(paidIn) })}`}
+            {paidOut > 0 && ` · ${t('Paid out {amount}', { amount: money(paidOut) })}`}
             {!blindClose && shift.expected_cash !== null && shift.expected_cash !== undefined && ` · ${t('Expected {expected}', { expected: money(shift.expected_cash) })}`}
           </p>
           <form class="search-bar" onSubmit={addMove}>
