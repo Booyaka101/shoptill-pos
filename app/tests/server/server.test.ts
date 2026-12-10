@@ -2196,8 +2196,8 @@ describe.skipIf(!url || !token)('sales API', () => {
   it.skipIf(!adminToken)('supports split-tender refunds with credit notes, card-to-cash cap, atomic exchanges, 5c rounding, and PIN switching', async () => {
     const admin = adminToken!;
     const createdOrders: number[] = [];
-    const origRounding = wp('option', 'get', 'shoptill_cash_rounding').toString().trim();
-    const origCashierRefunds = wp('option', 'get', 'shoptill_cashier_refunds').toString().trim();
+    const origRounding = wp('eval', "echo get_option('shoptill_cash_rounding', 'none');").toString().trim();
+    const origCashierRefunds = wp('eval', "echo get_option('shoptill_cashier_refunds', 'no');").toString().trim();
     const pinUserLogin = clientId();
     const pinUserId = wp('user', 'create', pinUserLogin, `${pinUserLogin}@example.com`, '--role=shoptill_cashier', '--user_pass=pin-pass', '--porcelain').toString().trim();
 
