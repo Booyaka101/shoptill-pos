@@ -1318,8 +1318,11 @@ test('a sale to collect waits under Orders with its staff note until the cashier
   // The count of sales to collect as it stands once this one is in.
   const counted = page
     .waitForResponse((r) => r.request().method() === 'POST' && /[/]orders($|[?&])/.test(r.url()))
-    .then(() => page.waitForResponse((r) => r.url().includes('source=later')))
-    .then(async (r) => (await r.json()).total as number);
+    .then(() => page.waitForResponse((r) => r.url().includes('/orders/pack-counts')))
+    .then(async (r) => {
+      const body = (await r.json()) as { web: number; later: number };
+      return body.web + body.later;
+    });
   await modal(page).locator('.quick button').last().click();
   const done = modal(page);
   await expect(done.locator('.receipt')).toContainText('To collect');
