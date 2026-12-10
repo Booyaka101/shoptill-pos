@@ -70,13 +70,13 @@ export function Keypad(props: { cents: string; suggestion?: unknown; onChange: (
   const pad = useRef<HTMLDivElement>(null);
   // Keys can arrive faster than re-renders, so build on the last value typed, not the last rendered.
   const value = useRef(props.cents);
-  value.current = props.cents;
   const fresh = useRef(true);
   const seen = useRef(props.suggestion);
   if (seen.current !== props.suggestion) {
     seen.current = props.suggestion;
     fresh.current = true;
   }
+  if (fresh.current) value.current = props.cents;
   const onChange = useRef(props.onChange);
   onChange.current = props.onChange;
   const onEnter = useRef(props.onEnter);

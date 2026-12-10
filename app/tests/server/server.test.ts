@@ -225,8 +225,13 @@ describe.skipIf(!url || !token)('sales API', () => {
       await sale({ client_id }).catch(() => null);
       expect((await sale({ client_id })).status).toBe(200);
     });
-    const pending = wp('eval', `echo count(wc_get_orders(array('limit' => -1, 'status' => 'pending', 'date_created' => '>=' . ${since}, 'return' => 'ids')));`).toString();
-    expect(pending).toBe('0');
+    const pendingOrders = JSON.parse(
+      wp(
+        'eval',
+        `echo wp_json_encode(array_map(static function ($o) { return array('id' => $o->get_id(), 'status' => $o->get_status(), 'created_via' => $o->get_created_via(), 'attempt' => $o->get_meta('_shoptill_attempt'), 'client_id' => $o->get_meta('_shoptill_client_id')); }, wc_get_orders(array('limit' => -1, 'status' => 'pending', 'date_created' => '>=' . ${since}))));`,
+      ).toString(),
+    );
+    expect(pendingOrders).toEqual([]);
   }, 60_000);
 
   it('keeps a pending order that already saved its client_id on retry, and discards only an unfinished attempt', async () => {
