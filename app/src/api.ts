@@ -1,8 +1,18 @@
+import type { ScaleBarcodeRule } from './barcode';
 import type { TaxConfig } from './totals';
 
 declare global {
   interface Window {
-    SHOPTILL?: { restRoot: string; appUrl: string; swUrl: string; version: string; shopName: string };
+    SHOPTILL?: {
+      restRoot: string;
+      appUrl: string;
+      swUrl: string;
+      version: string;
+      shopName: string;
+      locale?: string;
+      bcp47?: string;
+      rtl?: boolean;
+    };
   }
 }
 
@@ -42,6 +52,8 @@ export interface Product {
   cost?: number | null;
   attributes?: Record<string, string>;
   variation_ids?: number[];
+  /** True when the product accepts variable-price scale labels. */
+  variable_price?: boolean;
 }
 
 export interface Register {
@@ -110,6 +122,21 @@ export interface Bootstrap {
   countries?: Record<string, string>;
   ship_countries?: string[];
   base_country?: string;
+  /** Country-keyed states/provinces map. */
+  states?: Record<string, Record<string, string>>;
+  country_locale?: Record<string, unknown>;
+  address_formats?: Record<string, string>;
+  /** Capability flags for the signed-in user. */
+  caps?: {
+    change_prices?: boolean;
+    custom_items?: boolean;
+    exempt_tax?: boolean;
+    [key: string]: boolean | undefined;
+  };
+  scale_rules?: ScaleBarcodeRule[];
+  locale?: string;
+  bcp47?: string;
+  rtl?: boolean;
 }
 
 export interface Address {
@@ -125,6 +152,7 @@ export interface ShipTo extends Address {
   first_name: string;
   last_name: string;
   phone: string;
+  company?: string;
 }
 
 export interface Customer {
@@ -133,6 +161,9 @@ export interface Customer {
   last_name: string;
   email: string;
   phone: string;
+  company?: string;
+  tax_id?: string;
+  is_vat_exempt?: boolean;
   /** Missing on customers cached before the till kept addresses. */
   address?: Address;
 }
@@ -288,6 +319,7 @@ export class ApiError extends Error {
 
 let token: string | null = null;
 let onUnauthorized: () => void = () => {};
+let useFallbackAuth = false;
 
 export function setToken(value: string | null) {
   token = value;
@@ -297,20 +329,32 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-export async function request<T>(path: string, init: { method?: string; body?: unknown; timeout?: number } = {}): Promise<T> {
+export function isFallbackAuth() {
+  return useFallbackAuth;
+}
+
+export function setAuthFallback(on: boolean) {
+  useFallbackAuth = on;
+}
+
+async function sendRequest(
+  path: string,
+  init: { method?: string; body?: unknown; timeout?: number },
+  sent: string | null,
+  fallbackAuth: boolean,
+): Promise<{ res: Response; json: any }> {
   const controller = new AbortController();
   // Covers reading the body too: a connection that dies half way through an answer must not hang the till.
   const timer = setTimeout(() => controller.abort(), init.timeout ?? 20_000);
-  const sent = token;
   let res: Response;
   let json: any = null;
   try {
+    const headers: Record<string, string> = {};
+    if (sent) headers[fallbackAuth ? 'X-ShopTill-Auth' : 'Authorization'] = `Basic ${sent}`;
+    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
     res = await fetch(config.restRoot + path, {
       method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
-      headers: {
-        ...(sent ? { Authorization: `Basic ${sent}` } : {}),
-        ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
+      headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: controller.signal,
       credentials: 'omit',
@@ -322,9 +366,26 @@ export async function request<T>(path: string, init: { method?: string; body?: u
       if (res.ok) throw e;
     }
   } catch {
-    throw new NetworkError(controller.signal.aborted ? "The shop didn't answer in time. Check the connection and try again." : "Couldn't reach the shop. Check the connection and try again.");
+    throw new NetworkError(
+      controller.signal.aborted
+        ? "The shop didn't answer in time. Check the connection and try again."
+        : "Couldn't reach the shop. Check the connection and try again.",
+    );
   } finally {
     clearTimeout(timer);
+  }
+  return { res, json };
+}
+
+export async function request<T>(path: string, init: { method?: string; body?: unknown; timeout?: number } = {}): Promise<T> {
+  const sent = token;
+  let { res, json } = await sendRequest(path, init, sent, useFallbackAuth);
+  if (!res.ok && res.status === 401 && sent && !useFallbackAuth && path !== 'auth/login') {
+    // Some Apache CGI/FastCGI/LiteSpeed hosts strip Authorization: Basic; retry once with X-ShopTill-Auth.
+    const retry = await sendRequest(path, init, sent, true);
+    res = retry.res;
+    json = retry.json;
+    if (res.ok) useFallbackAuth = true;
   }
   if (!res.ok) {
     // A request the last user sent says nothing about whoever has signed in since.
@@ -335,8 +396,11 @@ export async function request<T>(path: string, init: { method?: string; body?: u
 }
 
 export const api = {
+  probe: () =>
+    request<{ ok: boolean; auth_header?: boolean; fallback_header?: boolean; authenticated?: boolean; app_passwords?: boolean; multisite?: boolean }>('auth/probe'),
   login: (username: string, password: string, device: string) =>
     request<{ token: string; user: User }>('auth/login', { body: { username, password, device } }),
+  rotate: () => request<{ token: string; created_at?: number; expires_at?: number; user: User }>('auth/rotate', { body: {} }),
   logout: () => request('auth/logout', { body: {} }),
   bootstrap: () => request<Bootstrap>('bootstrap'),
   products: (after: number, modifiedAfter?: number) =>

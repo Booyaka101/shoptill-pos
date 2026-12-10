@@ -60,6 +60,10 @@ msgstr ""
 msgid "Admin new-order emails"
 msgstr ""
 
+#: includes/class-admin.php
+msgid "Allow price-embedded scale barcodes (such as 29...) to set this item's price at the till."
+msgstr ""
+
 #: includes/class-rest.php
 msgid "An account with that email address already exists."
 msgstr ""
@@ -113,6 +117,10 @@ msgid "Cashier: %s"
 msgstr ""
 
 #: includes/class-settings.php
+msgid "Cashiers may add custom items"
+msgstr ""
+
+#: includes/class-settings.php
 msgid "Cashiers may change prices"
 msgstr ""
 
@@ -137,6 +145,10 @@ msgid "Completed"
 msgstr ""
 
 #: includes/class-orders.php
+msgid "Coupon %1$s was not applied: %2$s"
+msgstr ""
+
+#: includes/class-orders.php
 msgid "Coupon \"%s\" can only be used on its own."
 msgstr ""
 
@@ -146,10 +158,6 @@ msgstr ""
 
 #: includes/class-orders.php
 msgid "Coupon \"%s\" is limited per customer. Choose the customer first."
-msgstr ""
-
-#: includes/class-orders.php
-msgid "Coupon %1$s was not applied: %2$s"
 msgstr ""
 
 #: includes/class-orders.php
@@ -249,6 +257,10 @@ msgid "Label for \"Other\""
 msgstr ""
 
 #: includes/class-settings.php
+msgid "Let accounts that cannot edit products add custom sale items priced above zero."
+msgstr ""
+
+#: includes/class-settings.php
 msgid "Let accounts that cannot edit products change an item's price or discount it at the till."
 msgstr ""
 
@@ -284,12 +296,28 @@ msgstr ""
 msgid "Missing or malformed client_id."
 msgstr ""
 
+#: includes/class-admin.php
+msgid "Needs manager review."
+msgstr ""
+
 #: includes/class-orders.php
 msgid "Needs manager review: %s was sold at a changed price by an account that may not change prices; the sale is kept on hold."
 msgstr ""
 
 #: includes/class-orders.php
+msgid "Needs manager review: a custom item was added by an account that may not add custom items; the sale is kept on hold."
+msgstr ""
+
+#: includes/class-orders.php
 msgid "Needs manager review: a discount was given by an account that may not change prices; the sale is kept on hold."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Needs manager review: a tax exemption was applied offline by an account without tax-exempt permission; the sale is kept on hold."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Needs manager review: a zero-price custom item was sold by an account that may not change prices; the sale is kept on hold."
 msgstr ""
 
 #: includes/class-catalog.php
@@ -329,7 +357,23 @@ msgid "Only %1$s of %2$s can still be refunded."
 msgstr ""
 
 #: includes/class-orders.php
+msgid "Only authorized staff may apply a per-sale tax exemption."
+msgstr ""
+
+#: includes/class-orders.php
 msgid "Only orders being packed, collected or delivered can change status here."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Only staff may add custom items."
+msgstr ""
+
+#: includes/class-orders.php
+msgid "Only staff may add zero-price custom items."
+msgstr ""
+
+#: includes/class-rest.php
+msgid "Only staff may change customer tax-exempt status."
 msgstr ""
 
 #: includes/class-orders.php
@@ -638,6 +682,10 @@ msgid "Tip"
 msgstr ""
 
 #: includes/class-auth.php
+msgid "Token rotation requires an active POS token."
+msgstr ""
+
+#: includes/class-auth.php
 msgid "Too many failed logins. Try again in 15 minutes."
 msgstr ""
 
@@ -662,6 +710,10 @@ msgstr ""
 msgid "VAT, GST or ABN number shown on receipts."
 msgstr ""
 
+#: includes/class-admin.php
+msgid "Variable-price scale item"
+msgstr ""
+
 #: includes/class-catalog.php
 msgid "WooCommerce does not count stock for this product."
 msgstr ""
@@ -672,6 +724,10 @@ msgstr ""
 
 #: includes/class-auth.php
 msgid "Wrong username or password."
+msgstr ""
+
+#: includes/class-auth.php
+msgid "Your POS session has expired. Please sign in again."
 msgstr ""
 
 #: includes/class-catalog.php

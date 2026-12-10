@@ -1,6 +1,7 @@
 import { render } from 'preact';
 import { App } from './app';
 import { config } from './api';
+import { resumePrinter } from './escpos';
 import { startKiosk } from './kiosk';
 import { startPrefs } from './prefs';
 import { startRecent } from './recent';
@@ -24,6 +25,7 @@ restore().then(
   () => {
     persist();
     startBackgroundSync();
+    void resumePrinter();
   },
   (e) =>
     render(

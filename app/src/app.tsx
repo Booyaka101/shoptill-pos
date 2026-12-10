@@ -8,7 +8,7 @@ import { PrintRoot } from './screens/receipt';
 import { Reports } from './screens/reports';
 import { Sell } from './screens/sell';
 import { Settings } from './screens/settings';
-import { ConfirmHost, Spinner } from './ui';
+import { ConfirmHost, Spinner, startViewportVars } from './ui';
 
 const NAV: [Screen, string][] = [
   ['sell', 'Sell'],
@@ -58,13 +58,21 @@ function SyncStatus() {
   let title = online.value ? 'Connected to the shop' : 'Sales are saved on this device and sync when the connection is back';
   if (late) title = `A sale has been waiting ${age} to reach the shop. Until it does, it isn't in the shop's stock or reports.`;
   return (
-    <button class={`status-pill ${failed ? 'bad' : late || !online.value ? 'off' : 'ok'}`} onClick={() => (screen.value = 'orders')} title={title}>
+    <button
+      class={`status-pill ${failed ? 'bad' : late || !online.value ? 'off' : 'ok'}`}
+      onClick={() => {
+        screen.value = 'orders';
+        if (failed || pending) window.dispatchEvent(new CustomEvent('shoptill-open-queue'));
+      }}
+      title={title}
+    >
       {syncing.value ? <Spinner /> : <span class="dot" />} <span class="status-text">{text}</span>
     </button>
   );
 }
 
 export function App() {
+  useEffect(() => startViewportVars(), []);
   if (signedIn.value === null) {
     return (
       <>

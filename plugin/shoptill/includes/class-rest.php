@@ -22,6 +22,24 @@ final class Rest {
 
 	public static function init() {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
+		add_filter( 'rest_post_dispatch', array( __CLASS__, 'no_cache_headers' ), 10, 3 );
+	}
+
+	/**
+	 * Marks every ShopTill REST response uncacheable by proxies, CDNs, and page caches.
+	 *
+	 * @param \WP_HTTP_Response $response Response object.
+	 * @param \WP_REST_Server   $server   REST server.
+	 * @param WP_REST_Request   $request  REST request.
+	 * @return \WP_HTTP_Response
+	 */
+	public static function no_cache_headers( $response, $server, WP_REST_Request $request ) {
+		if ( 0 === strpos( ltrim( $request->get_route(), '/' ), self::NS . '/' ) ) {
+			foreach ( Plugin::no_cache_headers() as $header => $value ) {
+				$response->header( $header, $value );
+			}
+		}
+		return $response;
 	}
 
 	public static function register_routes() {
@@ -34,6 +52,8 @@ final class Rest {
 
 		$routes = array(
 			'/auth/login'              => array( WP_REST_Server::CREATABLE, array( Auth::class, 'login' ), '__return_true' ),
+			'/auth/probe'              => array( WP_REST_Server::READABLE, array( Auth::class, 'probe' ), '__return_true' ),
+			'/auth/rotate'             => array( WP_REST_Server::CREATABLE, array( Auth::class, 'rotate' ), $can_use ),
 			'/auth/logout'             => array( WP_REST_Server::CREATABLE, array( Auth::class, 'logout' ), $can_use ),
 			'/bootstrap'               => array( WP_REST_Server::READABLE, array( __CLASS__, 'bootstrap' ), $can_use ),
 			'/products'                => array( WP_REST_Server::READABLE, array( __CLASS__, 'products' ), $can_use ),
@@ -94,34 +114,57 @@ final class Rest {
 	}
 
 	public static function bootstrap() {
+		$decode = static function ( $value ) {
+			return html_entity_decode( (string) $value, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		};
+		$countries          = array_map( $decode, WC()->countries->get_allowed_countries() );
+		$shipping_countries = array_keys( WC()->countries->get_shipping_countries() );
+		$country_codes      = array_unique( array_merge( array_keys( $countries ), $shipping_countries ) );
+		$all_states         = WC()->countries->get_states();
+		$states             = array();
+		foreach ( $country_codes as $code ) {
+			if ( ! empty( $all_states[ $code ] ) && is_array( $all_states[ $code ] ) ) {
+				$states[ $code ] = array_map( $decode, $all_states[ $code ] );
+			}
+		}
+		$may_price = current_user_can( 'edit_products' ) || Settings::flag( 'cashier_prices' );
+
 		return array(
-			'user'            => Auth::user_payload( wp_get_current_user() ),
-			'store'           => Settings::receipt(),
-			'registers'       => Settings::registers(),
-			'payment_methods' => Settings::payment_methods(),
-			'allow_oversell'  => Settings::flag( 'allow_oversell', 'yes' ),
-			'pay_later'       => Settings::flag( 'pay_later' ),
-		'may_change_prices' => current_user_can( 'edit_products' ) || Settings::flag( 'cashier_prices' ),
-		'tips'             => Settings::flag( 'tips' ),
-			'tax'             => Catalog::tax_config(),
-			'countries'       => array_map( 'html_entity_decode', WC()->countries->get_allowed_countries() ),
-			'ship_countries'  => array_keys( WC()->countries->get_shipping_countries() ),
-			'base_country'    => WC()->countries->get_base_country(),
-			'categories'      => Catalog::categories(),
-			'currency'        => array(
+			'user'              => Auth::user_payload( wp_get_current_user() ),
+			'store'             => Settings::receipt(),
+			'registers'         => Settings::registers(),
+			'payment_methods'   => Settings::payment_methods(),
+			'allow_oversell'    => Settings::flag( 'allow_oversell', 'yes' ),
+			'pay_later'         => Settings::flag( 'pay_later' ),
+			'may_change_prices' => $may_price,
+			'caps'              => array(
+				'exempt_tax'    => Orders::may_exempt_tax( get_current_user_id() ),
+				'custom_items'  => $may_price || Settings::flag( 'cashier_custom_items', 'yes' ),
+				'change_prices' => $may_price,
+			),
+			'tips'              => Settings::flag( 'tips' ),
+			'tax'               => Catalog::tax_config(),
+			'countries'         => $countries,
+			'states'            => $states,
+			'country_locale'    => WC()->countries->get_country_locale(),
+			'address_formats'   => WC()->countries->get_address_formats(),
+			'ship_countries'    => $shipping_countries,
+			'base_country'      => WC()->countries->get_base_country(),
+			'categories'        => Catalog::categories(),
+			'currency'          => array(
 				'code'               => get_woocommerce_currency(),
-				'symbol'             => html_entity_decode( get_woocommerce_currency_symbol() ),
+				'symbol'             => $decode( get_woocommerce_currency_symbol() ),
 				'position'           => get_option( 'woocommerce_currency_pos', 'left' ),
 				'decimals'           => wc_get_price_decimals(),
-				'decimal_separator'  => html_entity_decode( wc_get_price_decimal_separator() ),
-				'thousand_separator' => html_entity_decode( wc_get_price_thousand_separator() ),
+				'decimal_separator'  => $decode( wc_get_price_decimal_separator() ),
+				'thousand_separator' => $decode( wc_get_price_thousand_separator() ),
 			),
-			'server_time'     => time(),
-			'version'         => SHOPTILL_VERSION,
-			'utc_offset'      => wp_timezone()->getOffset( new \DateTime() ),
-			'timezone'        => wp_timezone()->getName(),
+			'server_time'       => time(),
+			'version'           => SHOPTILL_VERSION,
+			'utc_offset'        => wp_timezone()->getOffset( new \DateTime() ),
+			'timezone'          => wp_timezone()->getName(),
 			// Whether a cost-of-goods plugin is active, so the till knows to offer costs to staff.
-			'cogs'            => Costs::active(),
+			'cogs'              => Costs::active(),
 		);
 	}
 
@@ -170,7 +213,7 @@ final class Rest {
 		// Names and phone numbers live in user meta, which WP_User_Query search does not cover.
 		if ( count( $ids ) < 20 ) {
 			$meta = array( 'relation' => 'OR' );
-			foreach ( preg_match( '/\d{3,}/', $search ) ? array( 'billing_phone' ) : array( 'first_name', 'last_name' ) as $key ) {
+			foreach ( preg_match( '/\d{3,}/', $search ) ? array( 'billing_phone' ) : array( 'first_name', 'last_name', 'billing_company' ) as $key ) {
 				$meta[] = array(
 					'key'     => $key,
 					'value'   => $search,
@@ -292,12 +335,17 @@ final class Rest {
 		return 'shoptill_customer_' . md5( strtolower( $email ) );
 	}
 
+	public static function tax_id_meta_key() {
+		$key = apply_filters( 'shoptill_customer_tax_id_meta_key', '_billing_vat_number' );
+		return (string) apply_filters( 'shoptill_customer_tax_id_meta', $key );
+	}
+
 	/**
 	 * The customer details a request sets, cleaned. A field left out of the request is left as it is.
 	 */
 	private static function customer_input( WP_REST_Request $request ) {
 		$fields = array();
-		foreach ( array( 'email', 'first_name', 'last_name', 'phone' ) as $key ) {
+		foreach ( array( 'email', 'first_name', 'last_name', 'phone', 'company', 'tax_id' ) as $key ) {
 			if ( null !== $request[ $key ] ) {
 				$fields[ $key ] = sanitize_text_field( Plugin::text( $request[ $key ] ) );
 			}
@@ -307,6 +355,13 @@ final class Rest {
 		}
 		if ( isset( $fields['phone'] ) ) {
 			$fields['phone'] = wc_sanitize_phone_number( $fields['phone'] );
+		}
+		if ( null !== $request['is_vat_exempt'] ) {
+			$can_exempt = current_user_can( 'edit_users' ) || Orders::may_exempt_tax( get_current_user_id() ) || (bool) apply_filters( 'shoptill_cashier_set_tax_exempt', false );
+			if ( ! $can_exempt ) {
+				return new WP_Error( 'shoptill_exempt_forbidden', __( 'Only staff may change customer tax-exempt status.', 'shoptill' ), array( 'status' => 403 ) );
+			}
+			$fields['is_vat_exempt'] = rest_sanitize_boolean( $request['is_vat_exempt'] );
 		}
 		if ( is_array( $request['address'] ) ) {
 			$fields['address'] = self::address_input( $request['address'] );
@@ -326,6 +381,9 @@ final class Rest {
 			$clean[ $key ] = sanitize_text_field( Plugin::text( $address[ $key ] ?? '' ) );
 		}
 		$clean['country'] = strtoupper( $clean['country'] );
+		if ( '' !== $clean['postcode'] && '' !== $clean['country'] ) {
+			$clean['postcode'] = wc_format_postcode( $clean['postcode'], $clean['country'] );
+		}
 		return $clean;
 	}
 
@@ -343,6 +401,15 @@ final class Rest {
 		}
 		if ( isset( $fields['phone'] ) ) {
 			$customer->set_billing_phone( $fields['phone'] );
+		}
+		if ( isset( $fields['company'] ) ) {
+			$customer->set_billing_company( $fields['company'] );
+		}
+		if ( isset( $fields['tax_id'] ) ) {
+			$customer->update_meta_data( self::tax_id_meta_key(), $fields['tax_id'] );
+		}
+		if ( array_key_exists( 'is_vat_exempt', $fields ) ) {
+			$customer->set_is_vat_exempt( (bool) $fields['is_vat_exempt'] );
 		}
 		foreach ( $fields['address'] ?? array() as $key => $value ) {
 			$customer->{"set_billing_$key"}( $value );
@@ -397,12 +464,15 @@ final class Rest {
 	private static function customer( $id ) {
 		$c = new \WC_Customer( $id );
 		return array(
-			'id'         => $c->get_id(),
-			'first_name' => $c->get_first_name() ? $c->get_first_name() : $c->get_billing_first_name(),
-			'last_name'  => $c->get_last_name() ? $c->get_last_name() : $c->get_billing_last_name(),
-			'email'      => $c->get_email(),
-			'phone'      => $c->get_billing_phone(),
-			'address'    => array_combine(
+			'id'            => $c->get_id(),
+			'first_name'    => $c->get_first_name() ? $c->get_first_name() : $c->get_billing_first_name(),
+			'last_name'     => $c->get_last_name() ? $c->get_last_name() : $c->get_billing_last_name(),
+			'company'       => $c->get_billing_company(),
+			'email'         => $c->get_email(),
+			'phone'         => $c->get_billing_phone(),
+			'tax_id'        => (string) $c->get_meta( self::tax_id_meta_key() ),
+			'is_vat_exempt' => (bool) $c->get_is_vat_exempt(),
+			'address'       => array_combine(
 				self::ADDRESS_FIELDS,
 				array_map(
 					static function ( $key ) use ( $c ) {
@@ -571,7 +641,7 @@ final class Rest {
 	public static function count_mail( WC_Order $order ) {
 		// Counted under a lock, or sends made at once would all pass the check before any was counted.
 		return Orders::locked(
-			'shoptill_mail',
+			'shoptill_mail_' . get_current_user_id() . '_' . $order->get_id(),
 			static function () use ( $order ) {
 				$hour   = intdiv( time(), HOUR_IN_SECONDS );
 				$limits = array(
@@ -657,6 +727,8 @@ final class Rest {
 			'item_count'      => $order->get_item_count(),
 			'shipping_method' => $order->get_shipping_method(),
 			'fulfil'          => (string) $order->get_meta( Orders::META_FULFIL ),
+			'needs_review'    => 'yes' === $order->get_meta( Orders::META_NEEDS_REVIEW ),
+			'tax_exempt'      => 'yes' === $order->get_meta( 'is_vat_exempt' ),
 		);
 	}
 

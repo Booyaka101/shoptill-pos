@@ -8,6 +8,10 @@ export interface QueuedOrder {
   error?: string;
   attempts: number;
   created_at: number;
+  /** User who rang up the sale, so another user signing in cannot escalate privileges or claim it. */
+  user_id?: number;
+  /** Set when retries hit MAX_ATTEMPTS and the item was moved to failed dead-letter state. */
+  dead_letter?: boolean;
   /** Local receipt data so a queued sale can be reprinted before it syncs. */
   receipt: Receipt;
   /** Where to email the receipt once the sale reaches the shop. */
@@ -19,6 +23,7 @@ export interface ParkedCart {
   label: string;
   parked_at: number;
   cart: unknown;
+  user_id?: number;
 }
 
 /** Everything a receipt needs, built locally at checkout and replaced by the server order once synced. */
@@ -34,7 +39,7 @@ export interface Receipt {
   tax: number;
   total: number;
   prices_include_tax: boolean;
-  payments: { method: string; label: string; amount: number; tendered?: number; change?: number }[];
+  payments: { method: string; label: string; amount: number; tendered?: number; change?: number; reference?: string }[];
   customer: string;
   email: string;
   note: string;
@@ -42,6 +47,7 @@ export interface Receipt {
   cashier: string;
   refunded: number;
   owed?: number;
+  taxExempt?: boolean;
   fulfil?: { how: 'collect' | 'deliver'; to: string[] };
   /** A delivery charge on the sale, with what it came to in shop price terms. */
   delivery?: { label: string; amount: number };
@@ -135,10 +141,13 @@ export async function clearAll() {
   const empty = !(await tx.objectStore('queue').count());
   if (empty) await Promise.all(stores.map((name) => tx.objectStore(name).clear()));
   await tx.done;
+  if (empty && typeof caches !== 'undefined') {
+    await Promise.all(['shoptill-shell', 'shoptill-images'].map((n) => caches.delete(n).catch(() => {})));
+  }
   return empty;
 }
 
-/** Drops what one cashier's session left behind. Unsynced and parked sales, the register and the theme belong to the till. */
+/** Drops what one cashier's session left behind. Scoped queued/parked sales stay isolated by user_id. */
 export async function forgetUser() {
   const tx = (await db()).transaction(['kv', 'products', 'customers'], 'readwrite');
   const kv = tx.objectStore('kv');
@@ -149,6 +158,39 @@ export async function forgetUser() {
     kv.delete('lastSync'),
     kv.delete('recent'),
     kv.delete('clockSkew'),
+    kv.delete('customItems'),
+    kv.delete('requestIds'),
   ]);
   await tx.done;
+}
+
+/** Commits a queued order and clears the saved open cart (optionally replacing an older queued ID) in one IDB tx. */
+export async function enqueueAndClearCart(order: QueuedOrder, nextCart: unknown, replaceClientId?: string) {
+  const d = await db();
+  const tx = d.transaction(['queue', 'kv'], 'readwrite');
+  const queueStore = tx.objectStore('queue');
+  const ops: Promise<unknown>[] = [queueStore.put(order), tx.objectStore('kv').put(nextCart, 'cart')];
+  if (replaceClientId && replaceClientId !== order.client_id) ops.push(queueStore.delete(replaceClientId));
+  await Promise.all(ops);
+  await tx.done;
+}
+
+export async function listParkedForUser(userId?: number): Promise<ParkedCart[]> {
+  const all = await (await db()).getAll('parked');
+  return userId === undefined ? all : all.filter((p) => p.user_id === userId);
+}
+
+export async function countParkedForUser(userId?: number): Promise<number> {
+  return (await listParkedForUser(userId)).length;
+}
+
+const customItemsKey = (userId?: number) => (userId !== undefined ? `customItems:${userId}` : 'customItems');
+
+export async function getCustomItems<T>(userId?: number): Promise<T[]> {
+  const list = await getKv<T[]>(customItemsKey(userId));
+  return Array.isArray(list) ? list : [];
+}
+
+export async function setCustomItems<T>(items: T[], userId?: number): Promise<void> {
+  await setKv(customItemsKey(userId), items);
 }

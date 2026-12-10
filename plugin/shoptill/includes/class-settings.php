@@ -19,6 +19,11 @@ final class Settings {
 		add_action( 'woocommerce_update_options_' . self::TAB, array( __CLASS__, 'save' ) );
 		add_action( 'woocommerce_admin_field_shoptill_registers', array( __CLASS__, 'output_registers_field' ) );
 		add_filter( 'woocommerce_admin_settings_sanitize_option_shoptill_registers', array( __CLASS__, 'sanitize_registers' ) );
+		add_filter( 'woocommerce_admin_settings_sanitize_option_shoptill_receipt_logo', array( __CLASS__, 'sanitize_url_option' ) );
+	}
+
+	public static function sanitize_url_option( $value ) {
+		return esc_url_raw( Plugin::text( $value ), array( 'http', 'https' ) );
 	}
 
 	public static function add_tab( $tabs ) {
@@ -218,6 +223,13 @@ final class Settings {
 			'type'    => 'checkbox',
 			'default' => 'no',
 		),
+		array(
+			'title'   => __( 'Cashiers may add custom items', 'shoptill' ),
+			'desc'    => __( 'Let accounts that cannot edit products add custom sale items priced above zero.', 'shoptill' ),
+			'id'      => 'shoptill_cashier_custom_items',
+			'type'    => 'checkbox',
+			'default' => 'yes',
+		),
 			array(
 				'type' => 'sectionend',
 				'id'   => 'shoptill_orders',
@@ -398,7 +410,7 @@ final class Settings {
 					)
 				)
 			),
-			'logo'       => get_option( 'shoptill_receipt_logo', '' ),
+			'logo'       => esc_url_raw( (string) get_option( 'shoptill_receipt_logo', '' ), array( 'http', 'https' ) ),
 			'header'     => self::text( 'shoptill_receipt_header' ),
 			'footer'     => self::text( 'shoptill_receipt_footer' ),
 			'phone'      => self::text( 'shoptill_store_phone' ),

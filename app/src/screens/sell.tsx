@@ -102,7 +102,7 @@ function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClo
   }, []);
   return (
     <Modal title="Scan a barcode" onClose={onClose}>
-      {error ? <p class="error">{error}</p> : <video ref={video} class="camera" muted playsInline />}
+      {error ? <p class="error" role="alert">{error}</p> : <video ref={video} class="camera" muted playsInline />}
     </Modal>
   );
 }
@@ -258,6 +258,7 @@ export function Sell() {
   const categories = (boot.value?.categories ?? []).filter((c) => catalogue.value.some((p) => p.category_ids.includes(c.id)));
 
   const onSearchKey = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     // The grid is reachable from the keys: down goes to the first tile, and the arrows walk it.
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -282,6 +283,7 @@ export function Sell() {
 
   // Arrows walk the grid a column at a time; Enter on a tile is its own tap; Esc climbs back to the search.
   const onGridKey = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     const el = e.target instanceof HTMLButtonElement ? e.target : null;
     if (!el || !el.matches('button.tile')) return;
     const grid = gridRef.current!;

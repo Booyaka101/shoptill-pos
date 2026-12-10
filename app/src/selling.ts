@@ -51,7 +51,7 @@ export function sell(p: Product) {
 }
 
 /** Adds a product a scale label priced or weighed, overriding what the shelf says. */
-function sellWeighed(p: Product, qty?: number, price?: number) {
+function sellWeighed(p: Product, qty?: number, price?: number, scanCode?: string) {
   if (p.sold_individually && cart.value.lines.some((l) => l.productId === p.id)) {
     notify(`${p.name} is sold one at a time.`, 'error');
     return;
@@ -72,13 +72,18 @@ function sellWeighed(p: Product, qty?: number, price?: number) {
     return;
   }
   const parent = p.type === 'variation' ? products.value.get(p.parent_id) : undefined;
-  const line: CartLine = { ...lineFromProduct(p, parent), qty: need, ...(price !== undefined ? { price, listPrice: null } : {}) };
+  const line: CartLine = {
+    ...lineFromProduct(p, parent),
+    qty: need,
+    ...(price !== undefined ? { price, listPrice: null, ...(scanCode ? { scanCode } : {}) } : {}),
+  };
   cart.value = { ...cart.value, lines: [...cart.value.lines, line] };
 }
 
 export function sellCode(code: string) {
-  const decoded = decodeScan(code);
-  const p = findByCode(products.value.values(), code);
+  const trimmed = code.trim();
+  const decoded = decodeScan(trimmed);
+  const p = findByCode(products.value.values(), trimmed);
   if (!p) {
     notify(`No product with barcode or SKU ${code}.`, 'error');
     return false;
@@ -88,7 +93,7 @@ export function sellCode(code: string) {
       notify(`${p.name} has no price in WooCommerce yet.`, 'error');
       return true;
     }
-    sellWeighed(p, decoded.qty, decoded.price);
+    sellWeighed(p, decoded.qty, decoded.price, trimmed);
     return true;
   }
   sell(p);

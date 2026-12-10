@@ -123,6 +123,7 @@ describe('selling against stock', () => {
     expect(sellCode('2912345012507')).toBe(true);
     expect(cart.value.lines[0].name).toBe('Cheddar Cheese');
     expect(cart.value.lines[0].price).toBe(12.5);
+    expect(cart.value.lines[0].scanCode).toBe('2912345012507');
 
     // Second scan blocked by sold_individually.
     expect(sellCode('2912345012507')).toBe(true);

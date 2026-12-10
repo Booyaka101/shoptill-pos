@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Product } from '../../src/api';
-import { addProduct, couponKey, effectiveDiscounts, emptyCart, wireLines, type Cart } from '../../src/cart';
+import { addProduct, couponKey, effectiveDiscounts, emptyCart, totals, wireLines, type Cart } from '../../src/cart';
+import type { TaxConfig } from '../../src/totals';
 
 const product = (id: number, price: number, extra: Partial<Product> = {}): Product => ({
   id,
@@ -90,10 +91,39 @@ describe('wireLines', () => {
     ]);
   });
 
-  it('sends custom items with their own name, price and tax class', () => {
+  it('sends custom items with their own name, price and tax class, and attaches scan_code on scale lines', () => {
     const cart = emptyCart();
     cart.lines.push({ key: 'k', productId: null, name: 'Gift wrap', sku: '', price: 2.5, listPrice: null, qty: 2, taxable: true, taxClass: 'reduced-rate', discount: 1, meta: '' });
-    expect(wireLines(cart, 2)).toEqual([{ name: 'Gift wrap', qty: 2, price: 2.5, tax_class: 'reduced-rate', discount: 1 }]);
+    cart.lines.push({ key: 'k2', productId: null, name: 'Service', sku: '', price: 5, listPrice: null, qty: 1, taxable: false, taxClass: '', discount: 0, meta: '' });
+    cart.lines.push({ key: 'k3', productId: 9, name: 'Cheese', sku: '12345', price: 12.34, listPrice: null, qty: 1, taxable: true, taxClass: '', discount: 0, meta: '', scanCode: '2912345012347' });
+    expect(wireLines(cart, 2)).toEqual([
+      { name: 'Gift wrap', qty: 2, price: 2.5, tax_class: 'reduced-rate', discount: 1 },
+      { name: 'Service', qty: 1, price: 5, tax_class: '', taxable: false },
+      { product_id: 9, qty: 1, price: 12.34, name: 'Cheese', tax_class: '', taxable: true, scan_code: '2912345012347' },
+    ]);
+  });
+});
+
+describe('taxExempt & recovery reset', () => {
+  it('passes cart.taxExempt to totals() and clears taxExempt and recovery on emptyCart()', () => {
+    const cfg: TaxConfig = {
+      enabled: true,
+      prices_include_tax: true,
+      round_at_subtotal: false,
+      rounding_mode: 'half_up',
+      rounding_precision: 6,
+      price_decimals: 2,
+      classes: { '': 'Standard' },
+      rates: { '': [{ id: 1, rate: 10, label: 'GST', compound: false }] },
+    };
+    const cart = withLines(product(1, 11));
+    cart.taxExempt = { exempt: true, reason: 'Resale' };
+    expect(totals(cart, cfg).tax).toBe(0);
+    expect(totals(cart, cfg).total).toBe(10);
+
+    const cleared = emptyCart();
+    expect(cleared.taxExempt).toBeUndefined();
+    expect(cleared.recovery).toBeUndefined();
   });
 });
 

@@ -7,9 +7,11 @@ final class Plugin {
 
 	const CAP_USE    = 'shoptill_use_pos';
 	const CAP_REFUND = 'shoptill_refund';
+	const CAP_EXEMPT = 'shoptill_exempt_tax';
 	const SOURCE     = 'shoptill';
 
 	public static function init() {
+		Schema::ensure();
 		Settings::init();
 		Rest::init();
 		App::init();
@@ -66,7 +68,29 @@ final class Plugin {
 		return $order instanceof \WC_Abstract_Order && self::SOURCE === $order->get_created_via();
 	}
 
+	/**
+	 * Defines page-cache and minifier bypass constants and returns strict no-store headers.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function no_cache_headers() {
+		foreach ( array( 'DONOTCACHEPAGE', 'DONOTCACHEOBJECT', 'DONOTCACHEDB', 'DONOTMINIFY', 'LSCACHE_NO_CACHE' ) as $const ) {
+			if ( ! defined( $const ) ) {
+				define( $const, true );
+			}
+		}
+		return array(
+			'Cache-Control'               => 'private, no-store, no-cache, must-revalidate, max-age=0',
+			'Pragma'                      => 'no-cache',
+			'CDN-Cache-Control'           => 'no-store',
+			'Cloudflare-CDN-Cache-Control'=> 'no-store',
+			'X-LiteSpeed-Cache-Control'   => 'no-cache',
+			'Vary'                        => 'Authorization',
+		);
+	}
+
 	public static function activate() {
+		Schema::ensure();
 		add_role(
 			'shoptill_cashier',
 			__( 'POS Cashier', 'shoptill' ),
@@ -80,6 +104,7 @@ final class Plugin {
 			if ( $role ) {
 				$role->add_cap( self::CAP_USE );
 				$role->add_cap( self::CAP_REFUND );
+				$role->add_cap( self::CAP_EXEMPT );
 			}
 		}
 		App::add_rewrite_rules();

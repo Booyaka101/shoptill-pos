@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, config, type Order } from '../api';
 import { listenForScans } from '../barcode';
 import type { Receipt } from '../db';
-import { kick, printReceipt as thermal, printer } from '../escpos';
+import { kick, printReceipt as thermal, printer, type ThermalStoreInfo } from '../escpos';
 import { decimals, money, round } from '../money';
 import { sellCode } from '../selling';
 import { boot, online, queue } from '../state';
@@ -17,11 +17,19 @@ let endPrint = () => {};
 let latest = {};
 
 /** The thermal printer prints the same heading and footer as the paper one. */
-const receiptStore = () => ({
-  name: config.shopName,
-  address: boot.value?.store.address,
-  footer: boot.value?.store.footer || undefined,
-});
+const receiptStore = (): ThermalStoreInfo => {
+  const s = boot.value?.store;
+  return {
+    name: s?.store_name || config.shopName,
+    address: s?.address,
+    phone: s?.phone || undefined,
+    header: s?.header || undefined,
+    tax_number: s?.tax_number || undefined,
+    footer: s?.footer || undefined,
+    show_sku: s?.show_sku,
+    width: s?.width,
+  };
+};
 
 /** Prints through the connected thermal printer when available, falling back to the browser dialog. */
 export async function printOrThermal(r: Receipt) {
@@ -118,6 +126,7 @@ export function ReceiptView({ r }: { r: Receipt }) {
       {store?.logo && <img class="logo" src={store.logo} alt="" />}
       <h3>{store?.store_name ?? config.shopName}</h3>
       {r.gift ? <div class="copy">Gift receipt</div> : r.copy && <div class="copy">Copy</div>}
+      {r.taxExempt && !r.gift && <div class="copy">Tax exempt</div>}
       {store?.address.map((a) => <div key={a}>{a}</div>)}
       {store?.phone && <div>{store.phone}</div>}
       {store?.header && <div class="pre">{store.header}</div>}
@@ -201,6 +210,12 @@ function Takings({ r }: { r: Receipt }) {
             <span>{money(t.amount)}</span>
           </div>
         ))}
+      {r.taxExempt && r.taxes.length === 0 && (
+        <div class="row sub">
+          <span>Tax exempt</span>
+          <span>{money(0)}</span>
+        </div>
+      )}
       <hr />
       {r.payments.map((p, i) => (
         <div key={i}>
@@ -208,6 +223,7 @@ function Takings({ r }: { r: Receipt }) {
             <span>{p.label}</span>
             <span>{money(p.tendered ?? p.amount)}</span>
           </div>
+          {p.reference && <div class="sub">Ref: {p.reference}</div>}
           {p.change !== undefined && p.change > 0 && (
             <div class="row">
               <span>Change</span>
@@ -287,7 +303,7 @@ function SaveStatus({ clientId }: { clientId: string }) {
   if (saved) return <p class="muted">Saved as order #{saved.number}.</p>;
   if (queued?.status === 'failed') {
     return (
-      <p class="error">
+      <p class="error" role="alert">
         The shop refused this sale: {queued.error}{' '}
         <button class="link" onClick={() => void retryQueued(clientId)}>
           Try again

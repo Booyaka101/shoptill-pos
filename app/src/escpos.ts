@@ -32,6 +32,9 @@ interface USBConfiguration {
 interface USBDevice {
   opened?: boolean;
   productName?: string;
+  vendorId?: number;
+  productId?: number;
+  serialNumber?: string;
   configuration: USBConfiguration | null;
   open(): Promise<void>;
   selectConfiguration(n: number): Promise<void>;
@@ -52,8 +55,8 @@ interface Navigator {
 }
 }
 
-import type { Receipt } from './db';
-import { decimals, money } from './money';
+import { getKv, setKv, type Receipt } from './db';
+import { decimals, getCurrency, money } from './money';
 import { boot } from './state';
 import { shopDateTime } from './time';
 import { signal } from '@preact/signals';
@@ -72,24 +75,46 @@ const cut = () => [GS, 0x56, 66, 0]; // partial cut
 /** Kick drawer pin 2 for ~100ms: the standard pulse for Epson-compatible drawers. */
 const kickDrawer = () => [ESC, 0x70, 0, 25, 250];
 
+const CHAR_MAP: Record<string, string> = {
+  '€': 'EUR', '£': 'GBP', '¥': 'JPY ', '₹': 'INR ', '₩': 'KRW ', '฿': 'THB ', '₺': 'TRY ',
+  '₪': 'ILS ', '₱': 'PHP ', '₦': 'NGN ', '₫': 'VND', '₽': 'RUB ', '₴': 'UAH ', '₡': 'CRC ',
+  '₲': 'PYG ', '₵': 'GHS ', '₸': 'KZT ', '৳': 'BDT ', '₨': 'PKR ', '﷼': 'SAR ', '₮': 'MNT ',
+  '₭': 'LAK ', '៛': 'KHR ', '₾': 'GEL ', '₼': 'AZN ', '元': 'CNY ',
+  '×': 'x', '−': '-', '–': '-', '\u2014': '-', '’': "'", '‘': "'",
+  '“': '"', '”': '"', '…': '...', '•': '*', '→': '->',
+  'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e', 'á': 'a', 'à': 'a', 'â': 'a', 'ä': 'a', 'ă': 'a', 'ą': 'a', 'å': 'a',
+  'ç': 'c', 'ć': 'c', 'č': 'c', 'ď': 'd', 'đ': 'd', 'ě': 'e', 'ę': 'e', 'ğ': 'g',
+  'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i', 'ı': 'i', 'İ': 'I', 'ł': 'l', 'ń': 'n', 'ň': 'n', 'ñ': 'n',
+  'ó': 'o', 'ò': 'o', 'ô': 'o', 'ö': 'o', 'ø': 'o', 'ơ': 'o', 'ř': 'r',
+  'ś': 's', 'š': 's', 'ş': 's', 'ș': 's', 'ť': 't', 'ț': 't',
+  'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u', 'ů': 'u', 'ư': 'u', 'ý': 'y', 'ÿ': 'y',
+  'ź': 'z', 'ż': 'z', 'ž': 'z', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe',
+};
+const ALL_CHAR_MAP: Record<string, string> = { ...CHAR_MAP };
+for (const [k, v] of Object.entries(CHAR_MAP)) {
+  const up = k.toUpperCase();
+  if (!(up in ALL_CHAR_MAP)) ALL_CHAR_MAP[up] = v.toUpperCase();
+}
+
 /**
  * ESC/POS printers are 8-bit, not UTF-8. Most receipt text fits CP437 after
- * transliterating the common accents; anything unmappable becomes '?', which
- * prints, rather than mojibake, which doesn't.
+ * transliterating accents and substituting ISO codes for non-CP437 currency symbols;
+ * anything unmappable becomes '?', which prints, rather than mojibake, which doesn't.
  */
 export function encodeText(s: string): number[] {
-  const map: Record<string, string> = {
-    '€': 'EUR', '£': 'GBP', '×': 'x', '−': '-', '–': '-', '—': '-', '’': "'", '‘': "'",
-    '“': '"', '”': '"', '…': '...', '•': '*', '→': '->', 'é': 'e', 'è': 'e', 'ê': 'e',
-    'ë': 'e', 'á': 'a', 'à': 'a', 'â': 'a', 'ä': 'a', 'ç': 'c', 'í': 'i', 'ì': 'i',
-    'î': 'i', 'ï': 'i', 'ó': 'o', 'ò': 'o', 'ô': 'o', 'ö': 'o', 'ú': 'u', 'ù': 'u',
-    'û': 'u', 'ü': 'u', 'ñ': 'n', 'ß': 'ss',
-  };
-  const upper: Record<string, string> = {};
-  for (const [k, v] of Object.entries(map)) upper[k.toUpperCase()] = v.toUpperCase();
-  const all = { ...map, ...upper };
+  let input = s;
+  const cur = getCurrency();
+  if (cur.symbol && cur.code && input.includes(cur.symbol)) {
+    const hasCustomCurrencyGlyph = [...cur.symbol].some((ch) => {
+      const cp = ch.codePointAt(0)!;
+      return cp >= 0x7f && cp !== 0xb0 && ch !== '€' && ch !== '£' && (!CHAR_MAP[ch] || cur.symbol.length > 1 || (ch === '¥' && cur.code === 'CNY'));
+    });
+    if (hasCustomCurrencyGlyph) {
+      input = input.split(cur.symbol).join(`${cur.code} `).replace(new RegExp(`${cur.code}  +`, 'g'), `${cur.code} `);
+    }
+  }
   const out: number[] = [];
-  for (const ch of s.normalize('NFC').replace(/\t/g, '    ')) {
+  for (const ch of input.normalize('NFC').replace(/\t/g, '    ')) {
     const code = ch.codePointAt(0)!;
     if (code === 0x0a || (code >= 0x20 && code < 0x7f)) {
       out.push(code);
@@ -98,10 +123,15 @@ export function encodeText(s: string): number[] {
       continue;
     } else if (code === 0xb0) {
       out.push(0xf8); // CP437 degree sign
-    } else if (all[ch]) {
-      for (const c of all[ch]) out.push(c.codePointAt(0)!);
+    } else if (ALL_CHAR_MAP[ch]) {
+      for (const c of ALL_CHAR_MAP[ch]) out.push(c.codePointAt(0)!);
     } else {
-      out.push(0x3f); // '?'
+      const stripped = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (stripped && [...stripped].every((c) => c.codePointAt(0)! >= 0x20 && c.codePointAt(0)! < 0x7f)) {
+        for (const c of stripped) out.push(c.codePointAt(0)!);
+      } else {
+        out.push(0x3f); // '?'
+      }
     }
   }
   return out;
@@ -162,8 +192,19 @@ const wrapped = (s: string, width = 42): number[] => {
   return out;
 };
 
+export interface ThermalStoreInfo {
+  name: string;
+  address?: string[];
+  phone?: string;
+  header?: string;
+  tax_number?: string;
+  footer?: string;
+  show_sku?: boolean;
+  width?: '80' | '58' | 'a4';
+}
+
 /** The full receipt byte stream. Exposed for the byte-level unit tests. */
-export function escposReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string; width?: '80' | '58' | 'a4' }): number[] {
+export function escposReceipt(r: Receipt, store: ThermalStoreInfo): number[] {
   const width = paperWidth(store.width);
   const divider = '-'.repeat(width);
   const eps = 0.5 * 10 ** -decimals();
@@ -174,6 +215,9 @@ export function escposReceipt(r: Receipt, store: { name: string; address?: strin
 
   push(init(), align(1), bold(true), size(2, 2), text(store.name.toUpperCase()), size(1, 1), bold(false));
   if (store.address?.length) push(align(1), ...wrapped(store.address.join('\n'), width));
+  if (store.phone) push(align(1), ...wrapped(store.phone, width));
+  if (store.header) push(align(1), ...wrapped(store.header, width));
+  if (store.tax_number) push(align(1), ...wrapped(`Tax no. ${store.tax_number}`, width));
   push(align(1), text(''));
   push(
     align(0),
@@ -184,7 +228,8 @@ export function escposReceipt(r: Receipt, store: { name: string; address?: strin
 
   for (const l of r.lines) {
     push(columns(`${l.qty} x ${l.name}`, money(l.total), width));
-    if (l.meta) push(...wrapped(`    ${l.meta}`, width));
+    const sub = [l.meta, store.show_sku && l.sku ? l.sku : ''].filter(Boolean).join(' · ');
+    if (sub) push(...wrapped(`    ${sub}`, width));
     if (l.discount > eps) push(columns('    less discount', `-${money(l.discount)}`, width));
   }
   push(text(divider));
@@ -197,16 +242,25 @@ export function escposReceipt(r: Receipt, store: { name: string; address?: strin
     for (const t of r.taxes) {
       push(columns(r.prices_include_tax ? `Includes ${t.label}` : t.label, money(t.amount), width));
     }
+    if (r.taxExempt) push(text('Tax exempt'));
     if (r.delivery) push(columns(r.delivery.label || 'Delivery', money(r.delivery.amount), width));
     for (const f of r.fees ?? []) push(columns(f.label, money(f.amount), width));
-    push(bold(true), size(2, 1), columns('TOTAL', money(r.total), width), size(1, 1), bold(false));
+    const totalStr = money(r.total);
+    const halfWidth = Math.floor(width / 2);
+    if (encodeText('TOTAL').length + 1 + encodeText(totalStr).length <= halfWidth) {
+      push(bold(true), size(2, 1), columns('TOTAL', totalStr, halfWidth), size(1, 1), bold(false));
+    } else {
+      push(bold(true), size(1, 2), columns('TOTAL', totalStr, width), size(1, 1), bold(false));
+    }
     for (const p of r.payments) {
       push(columns(p.label, money(p.amount), width));
+      if (p.reference) push(...wrapped(`    Ref: ${p.reference}`, width));
       if (p.tendered !== undefined && p.change !== undefined && p.change > eps) {
         push(columns('    tendered', money(p.tendered), width), columns('    change', money(p.change), width));
       }
     }
     if (r.owed && r.owed > eps) push(columns('Still owed', money(r.owed), width));
+    if (r.refunded > eps) push(columns('Refunded', `-${money(r.refunded)}`, width));
   }
   if (r.fulfil) {
     push(text(''), bold(true), text(r.fulfil.how === 'collect' ? 'TO COLLECT' : 'TO DELIVER'), bold(false));
@@ -222,6 +276,21 @@ export function escposReceipt(r: Receipt, store: { name: string; address?: strin
 }
 
 // -- WebUSB transport --
+
+export type PrinterErrorCode = 'driver_locked' | 'no_endpoint' | 'permission_denied' | 'unsupported' | 'unknown';
+
+export interface PrinterError {
+  code: PrinterErrorCode;
+  message: string;
+}
+
+export interface PrinterDescriptor {
+  vendorId?: number;
+  productId?: number;
+  serialNumber?: string;
+}
+
+export const printerError = signal<PrinterError | null>(null);
 
 export const printer = {
   connected: signal(false),
@@ -242,13 +311,45 @@ function resetTransport(clearDevice = true) {
   printer.name.value = null;
 }
 
+function descriptorFor(d: USBDevice): PrinterDescriptor {
+  return {
+    ...(d.vendorId !== undefined ? { vendorId: d.vendorId } : {}),
+    ...(d.productId !== undefined ? { productId: d.productId } : {}),
+    ...(d.serialNumber !== undefined ? { serialNumber: d.serialNumber } : {}),
+  };
+}
+
+function matchesDescriptor(d: USBDevice, saved: PrinterDescriptor): boolean {
+  if (saved.serialNumber && d.serialNumber !== saved.serialNumber) return false;
+  if (saved.vendorId !== undefined && d.vendorId !== saved.vendorId) return false;
+  if (saved.productId !== undefined && d.productId !== saved.productId) return false;
+  return saved.vendorId !== undefined || saved.productId !== undefined || !!saved.serialNumber;
+}
+
+function classifyUsbError(err: unknown, stage: 'open' | 'claim'): PrinterError {
+  const name = err instanceof Error ? err.name : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = `${name} ${msg}`.toLowerCase();
+  if (stage === 'claim' || name === 'NetworkError' || lower.includes('driver') || lower.includes('claim')) {
+    return { code: 'driver_locked', message: msg || 'The OS driver holds an exclusive lock on the USB printer interface.' };
+  }
+  if (name === 'SecurityError' || name === 'NotAllowedError' || lower.includes('access denied') || lower.includes('permission')) {
+    return { code: 'permission_denied', message: msg || 'USB permission was denied.' };
+  }
+  return { code: 'unknown', message: msg || 'Could not open USB printer.' };
+}
+
 /**
  * Ask the user to pick the printer (a browser gesture is required for WebUSB
  * the first time; "always allow" in Chrome's picker covers later sessions,
- * but reconnecting on boot still needs one tap on the pill, so it is shown).
+ * and resumePrinter() reconnects automatically on boot).
  */
 export async function connectPrinter(): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !navigator.usb) return false;
+  if (typeof navigator === 'undefined' || !navigator.usb) {
+    printerError.value = { code: 'unsupported', message: 'WebUSB is not supported in this browser.' };
+    return false;
+  }
+  printerError.value = null;
   let picked: USBDevice | null = null;
   try {
     picked = await navigator.usb.requestDevice({ filters: [{ classCode: 7 }] }); // 7 = printer class
@@ -262,18 +363,28 @@ export async function connectPrinter(): Promise<boolean> {
   }
   resetTransport(false);
   device = picked;
-  return await openDevice();
+  const ok = await openDevice();
+  if (ok) await setKv('printer', descriptorFor(picked)).catch(() => {});
+  return ok;
 }
 
 async function openDevice(): Promise<boolean> {
   if (!device) return false;
+  printerError.value = null;
   endpoint = null;
   interfaceNumber = -1;
   alternateSetting = 0;
+  let stage: 'open' | 'claim' = 'open';
   try {
     await device.open();
     if (device.configuration === null) await device.selectConfiguration(1);
     const ifaceNum = findInterface(device);
+    if (ifaceNum < 0 || !endpoint) {
+      resetTransport(true);
+      printerError.value = { code: 'no_endpoint', message: 'No bulk output endpoint found on this USB device.' };
+      return false;
+    }
+    stage = 'claim';
     await device.claimInterface(ifaceNum);
     if (alternateSetting > 0 && device.selectAlternateInterface) {
       await device.selectAlternateInterface(ifaceNum, alternateSetting);
@@ -281,8 +392,9 @@ async function openDevice(): Promise<boolean> {
     printer.connected.value = true;
     printer.name.value = device.productName || 'USB printer';
     return true;
-  } catch {
+  } catch (err) {
     resetTransport(true);
+    printerError.value = classifyUsbError(err, stage);
     return false;
   }
 }
@@ -304,16 +416,17 @@ function findInterface(d: USBDevice): number {
       }
     }
   }
-  // Some cheap printers expose a vendor-specific interface instead of class 7.
-  return ifaces[0]?.interfaceNumber ?? 0;
+  return -1;
 }
 
 if (typeof navigator !== 'undefined') {
   navigator.usb?.addEventListener?.('connect', async (e) => {
-    if (!device && (e as USBConnectionEvent).device.configuration?.interfaces?.some((i) => i.alternates.some((a) => a.interfaceClass === 7))) {
-      device = (e as USBConnectionEvent).device;
-      await openDevice();
-    }
+    if (device) return;
+    const candidate = (e as USBConnectionEvent).device;
+    const saved = await getKv<PrinterDescriptor>('printer').catch(() => undefined);
+    if (saved && !matchesDescriptor(candidate, saved)) return;
+    device = candidate;
+    await openDevice();
   });
   navigator.usb?.addEventListener?.('disconnect', (e) => {
     if (device && (e as USBConnectionEvent).device === device) {
@@ -323,18 +436,20 @@ if (typeof navigator !== 'undefined') {
 }
 
 /** Reconnect a previously paired printer on boot, without a picker. */
-export async function resumePrinter(): Promise<void> {
-  if (typeof navigator === 'undefined' || !navigator.usb) return;
+export async function resumePrinter(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !navigator.usb) return false;
   try {
+    const saved = await getKv<PrinterDescriptor>('printer').catch(() => undefined);
     const devices = await navigator.usb.getDevices();
-    const prior = devices[0];
+    const prior = saved ? devices.find((d) => matchesDescriptor(d, saved)) : devices[0];
     if (prior) {
       device = prior;
-      await openDevice();
+      return await openDevice();
     }
   } catch {
     // WebUSB refused (permissions): the Settings button still works.
   }
+  return false;
 }
 
 export async function printBytes(bytes: number[]): Promise<boolean> {
@@ -342,9 +457,10 @@ export async function printBytes(bytes: number[]): Promise<boolean> {
   try {
     const data = new Uint8Array(bytes);
     if (device.opened === false && !(await openDevice())) return false;
+    if (!endpoint) return false;
     // Send in 4KB chunks: some printers' buffers choke on larger transfers.
     for (let i = 0; i < data.length; i += 4096) {
-      await device.transferOut(endpoint?.endpointNumber ?? 1, data.slice(i, i + 4096));
+      await device.transferOut(endpoint!.endpointNumber, data.slice(i, i + 4096));
     }
     return true;
   } catch {
@@ -354,7 +470,7 @@ export async function printBytes(bytes: number[]): Promise<boolean> {
 }
 
 /** The one-tap path: receipt to paper, then the drawer if asked. */
-export async function printReceipt(r: Receipt, store: { name: string; address?: string[]; footer?: string; width?: '80' | '58' | 'a4' }): Promise<boolean> {
+export async function printReceipt(r: Receipt, store: ThermalStoreInfo): Promise<boolean> {
   return await printBytes(escposReceipt(r, store));
 }
 

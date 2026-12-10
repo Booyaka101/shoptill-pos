@@ -16,14 +16,14 @@ export const noAddress = (): Address => ({ address_1: '', address_2: '', city: '
 export function addressLines(a: Partial<ShipTo>) {
   const country = a.country ? boot.value?.countries?.[a.country] ?? a.country : '';
   const town = [a.city, a.state, a.postcode].filter(Boolean).join(' ');
-  return [`${a.first_name ?? ''} ${a.last_name ?? ''}`.trim(), a.address_1, a.address_2, town, country, a.phone].filter((l): l is string => !!l);
+  return [`${a.first_name ?? ''} ${a.last_name ?? ''}`.trim(), a.company, a.address_1, a.address_2, town, country, a.phone].filter((l): l is string => !!l);
 }
 
 /** Customers used on this till before, so a regular can still be picked offline. */
 async function searchCached(q: string) {
   const needle = q.toLowerCase();
   const all = await (await db()).getAll('customers');
-  return all.filter((c) => [label(c), c.email, c.phone].some((v) => v.toLowerCase().includes(needle))).slice(0, 20);
+  return all.filter((c) => [label(c), c.company ?? '', c.tax_id ?? '', c.email, c.phone].some((v) => v.toLowerCase().includes(needle))).slice(0, 20);
 }
 
 /** Where a delivery to a customer goes, until the cashier changes it. */
@@ -33,21 +33,30 @@ export function shipToFor(c: Customer | null): ShipTo {
     ...address,
     first_name: c?.first_name ?? '',
     last_name: c?.last_name ?? '',
+    company: c?.company ?? '',
     phone: c?.phone ?? '',
     country: address.country || boot.value?.base_country || '',
   };
 }
 
 async function choose(c: Customer | null) {
-  const { customer, fulfil } = cart.value;
+  const { customer, fulfil, taxExempt } = cart.value;
   // A delivery filled in from the last customer's details, and not changed since, goes to this one.
   const moved = fulfil?.how === 'deliver' && JSON.stringify(fulfil.to) === JSON.stringify(shipToFor(customer));
-  cart.value = { ...cart.value, customer: c, fulfil: moved ? { how: 'deliver', to: shipToFor(c) } : fulfil };
+  let nextExempt = taxExempt;
+  if (c?.is_vat_exempt) {
+    nextExempt = taxExempt?.exempt ? taxExempt : { exempt: true };
+  } else if (customer?.is_vat_exempt && !taxExempt?.reason && !taxExempt?.certificate) {
+    nextExempt = undefined;
+  }
+  cart.value = { ...cart.value, customer: c, fulfil: moved ? { how: 'deliver', to: shipToFor(c) } : fulfil, taxExempt: nextExempt };
   if (c) await (await db()).put('customers', c);
 }
 
 export function AddressFields({ value, onInput, countries, required = false }: { value: Address; onInput: (a: Address) => void; countries?: string[]; required?: boolean }) {
   const names = boot.value?.countries ?? {};
+  const states = value.country ? boot.value?.states?.[value.country] : undefined;
+  const stateEntries = states ? Object.entries(states) : [];
   const field = (k: keyof Address, title: string) => (
     <label>
       {title}
@@ -63,10 +72,25 @@ export function AddressFields({ value, onInput, countries, required = false }: {
         {field('postcode', 'Postcode')}
       </div>
       <div class="inline">
-        {field('state', 'County or state')}
+        {stateEntries.length > 0 ? (
+          <label>
+            County or state
+            <select value={value.state} onChange={(e) => onInput({ ...value, state: e.currentTarget.value })}>
+              <option value="">Choose</option>
+              {value.state && !states?.[value.state] && <option value={value.state}>{value.state}</option>}
+              {stateEntries.map(([code, title]) => (
+                <option key={code} value={code}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          field('state', 'County or state')
+        )}
         <label>
           Country
-          <select value={value.country} onChange={(e) => onInput({ ...value, country: e.currentTarget.value })} required={required}>
+          <select value={value.country} onChange={(e) => onInput({ ...value, country: e.currentTarget.value, state: '' })} required={required}>
             <option value="">Choose</option>
             {(countries ?? Object.keys(names)).map((code) => (
               <option key={code} value={code}>
@@ -86,12 +110,13 @@ function CustomerForm({ initial, action, onSave, lockEmail = false }: { initial:
   const [form, setForm] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const field = (k: 'first_name' | 'last_name' | 'email' | 'phone', title: string, type = 'text') => (
+  const maySetExempt = !!(boot.value?.caps?.exempt_tax || boot.value?.user.can_edit_users);
+  const field = (k: 'first_name' | 'last_name' | 'company' | 'email' | 'phone' | 'tax_id', title: string, type = 'text') => (
     <label>
       {title}
       <input
         type={type}
-        value={form[k]}
+        value={form[k] ?? ''}
         onInput={(e) => setForm({ ...form, [k]: e.currentTarget.value })}
         required={k === 'email'}
         readOnly={k === 'email' && lockEmail}
@@ -118,13 +143,23 @@ function CustomerForm({ initial, action, onSave, lockEmail = false }: { initial:
         {field('first_name', 'First name')}
         {field('last_name', 'Last name')}
       </div>
+      {field('company', 'Company')}
       {field('email', 'Email', 'email')}
       {field('phone', 'Phone', 'tel')}
+      {field('tax_id', 'Tax ID')}
+      {maySetExempt ? (
+        <label class="check">
+          <input type="checkbox" checked={!!form.is_vat_exempt} onChange={(e) => setForm({ ...form, is_vat_exempt: e.currentTarget.checked })} />
+          Tax exempt
+        </label>
+      ) : (
+        form.is_vat_exempt && <p class="muted small"><span class="badge">Tax exempt</span></p>
+      )}
       <details open={!!initial.address.address_1}>
         <summary>Address</summary>
         <AddressFields value={form.address} onInput={(address) => setForm({ ...form, address })} />
       </details>
-      {error && <p class="error">{error}</p>}
+      {error && <p class="error" role="alert">{error}</p>}
       <button class="primary" disabled={busy}>
         {busy ? <Spinner /> : action}
       </button>
@@ -135,11 +170,14 @@ function CustomerForm({ initial, action, onSave, lockEmail = false }: { initial:
 function CreateCustomer({ initial, onDone }: { initial: string; onDone: () => void }) {
   // Whatever was searched for is most likely the new customer's name, email or phone.
   const [first = '', ...rest] = /[@\d]/.test(initial) ? [] : initial.trim().split(/\s+/);
-  const fields = {
+  const fields: CustomerFields = {
     first_name: first,
     last_name: rest.join(' '),
+    company: '',
     email: initial.includes('@') ? initial : '',
-    phone: /^\+?[\d\s-]+$/.test(initial) ? initial : '',
+    phone: /^\+?[\d\s().-]+$/.test(initial) ? initial : '',
+    tax_id: '',
+    is_vat_exempt: false,
     address: noAddress(),
   };
   return (
@@ -175,11 +213,11 @@ function CustomerDetail({ customer, onClose }: { customer: Customer; onClose: ()
   const shown = profile ?? customer;
 
   if (editing) {
-    const { first_name, last_name, email, phone } = shown;
+    const { first_name, last_name, company, email, phone, tax_id, is_vat_exempt } = shown;
     return (
       <Modal key="edit" title={`Edit ${label(shown)}`} onClose={() => setEditing(false)}>
         <CustomerForm
-          initial={{ first_name, last_name, email, phone, address: shown.address ?? noAddress() }}
+          initial={{ first_name, last_name, company: company ?? '', email, phone, tax_id: tax_id ?? '', is_vat_exempt: !!is_vat_exempt, address: shown.address ?? noAddress() }}
           action="Save"
           lockEmail={!boot.value?.user.can_edit_users}
           onSave={async (f) => {
@@ -205,9 +243,10 @@ function CustomerDetail({ customer, onClose }: { customer: Customer; onClose: ()
       }
     >
       <div class="fulfilment">
-        <p>{[shown.email, ...addressLines({ ...shown.address, phone: shown.phone })].join('\n')}</p>
+        <p>{[shown.email, shown.tax_id ? `Tax ID: ${shown.tax_id}` : '', ...addressLines({ ...shown.address, company: shown.company, phone: shown.phone })].filter(Boolean).join('\n')}</p>
+        {shown.is_vat_exempt && <span class="badge">Tax exempt</span>}
       </div>
-      {error && <p class="error">{error}</p>}
+      {error && <p class="error" role="alert">{error}</p>}
       {!online.value ? (
         <p class="muted">Order history and changes need a connection.</p>
       ) : (
@@ -285,6 +324,7 @@ export function CustomerPicker({ onClose }: { onClose: () => void }) {
         <div class="row-button">
           <span class="grow">
             <strong>{label(current)}</strong> <span class="muted">{current.email}</span>
+            {current.is_vat_exempt && <span class="badge">Tax exempt</span>}
           </span>
           <button class="link" onClick={() => setViewing(true)}>
             Details
@@ -315,8 +355,11 @@ export function CustomerPicker({ onClose }: { onClose: () => void }) {
               onClose();
             }}
           >
-            <strong>{label(c)}</strong>
-            <span class="muted small">{[c.email, c.phone].filter(Boolean).join(' · ')}</span>
+            <strong>
+              {label(c)}
+              {c.is_vat_exempt && <span class="badge">Tax exempt</span>}
+            </strong>
+            <span class="muted small">{[c.company, c.email, c.phone, c.tax_id].filter(Boolean).join(' · ')}</span>
           </button>
         ))}
         {q.trim().length >= 2 && !busy && results.length === 0 && <p class="muted">No customers found.</p>}

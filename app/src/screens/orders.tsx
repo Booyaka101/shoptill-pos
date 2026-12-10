@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, type Order, type OrderSummary, type ShipTo } from '../api';
+import { api, type Order, type OrderSummary, type Payment, type ShipTo } from '../api';
 import { uid, type Cart, type CartLine } from '../cart';
 import { db, type QueuedOrder } from '../db';
 import { kick, printer } from '../escpos';
 import { decimals, money, parseAmount, round } from '../money';
 import { boot, cart, failedCount, notify, online, openToPack, products, queue, register, screen } from '../state';
-import { shopDate, shopDateTime, shopTime } from '../time';
-import { discardQueued, flushQueue, pollStock, pollToPack, retryQueued } from '../sync';
+import { shopDate, shopDateTime, shopDay, shopTime } from '../time';
+import { discardQueued, exportQueueJson, flushQueue, pollStock, pollToPack, retryQueued, shopNow, storagePersisted } from '../sync';
 import { refundTotal } from '../totals';
-import { confirmAction, Modal, requestIds, Spinner, Stepper } from '../ui';
+import { confirmAction, downloadFile, Modal, requestIds, Spinner, Stepper, StorageWarningBanner } from '../ui';
 import { EmailReceipt, giftFromOrder, printOrThermal, receiptFromOrder } from './receipt';
 
 /** A moment in the shop's clock, said the way a counter reads it: just now, minutes ago, the time today. */
@@ -107,7 +107,7 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
           <label class="form">
             Amount (up to {money(order.remaining_refund)})
             <input inputMode="decimal" value={amount} onInput={(e) => setAmount(e.currentTarget.value)} autofocus />
-            {amount.trim() && Number.isNaN(parseAmount(amount)) && <span class="error">That is not a number.</span>}
+            {amount.trim() && Number.isNaN(parseAmount(amount)) && <span class="error" role="alert">That is not a number.</span>}
           </label>
         ) : (
           <>
@@ -181,7 +181,7 @@ function Refund({ order, onDone, onClose }: { order: Order; onDone: (o: Order) =
         {!byAmount && lineTotal > order.remaining_refund + tol && (
           <p class="warn small">Only {money(order.remaining_refund)} can be paid out; an amount refund already took the rest.</p>
         )}
-        {error && <p class="error">{error}</p>}
+        {error && <p class="error" role="alert">{error}</p>}
       </form>
     </Modal>
   );
@@ -230,7 +230,7 @@ function TakePayment({ order, onDone, onClose }: { order: Order; onDone: (o: Ord
             ))}
           </select>
         </label>
-        {error && <p class="error">{error}</p>}
+        {error && <p class="error" role="alert">{error}</p>}
         <button class="primary" disabled={busy || !(value > 0 && value <= order.owed + 10 ** -(decimals() + 1))}>
           {busy ? <Spinner /> : `Take ${money(value || 0)}`}
         </button>
@@ -306,7 +306,7 @@ function Fulfilment({ order, onChange }: { order: Order; onChange: (o: Order) =>
           </button>
         </div>
       )}
-      {error && <p class="error">{error}</p>}
+      {error && <p class="error" role="alert">{error}</p>}
     </div>
   );
 }
@@ -343,7 +343,7 @@ function AddNote({ order, onDone, onClose }: { order: Order; onDone: (o: Order) 
           <input type="checkbox" checked={toCustomer} disabled={!order.email} onChange={(e) => setToCustomer(e.currentTarget.checked)} /> Send to the customer
         </label>
         {toCustomer && <p class="muted small">Emailed to {order.email} if the shop sends customer emails from the till.</p>}
-        {error && <p class="error">{error}</p>}
+        {error && <p class="error" role="alert">{error}</p>}
         <button class="primary" disabled={busy || !note.trim()}>
           {busy ? <Spinner /> : 'Add note'}
         </button>
@@ -385,7 +385,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
         )
       }
     >
-      {error && <p class="error">{error}</p>}
+      {error && <p class="error" role="alert">{error}</p>}
       {!order && !error && <Spinner />}
       {order && (
         <div class="order-detail">
@@ -556,6 +556,15 @@ async function editQueuedInCart(q: QueuedOrder) {
             ...(typeof q.payload.delivery_charge === 'number' && q.payload.delivery_charge > 0 ? { charge: q.payload.delivery_charge } : {}),
           }
         : undefined;
+  const rawExempt = q.payload.tax_exempt;
+  const taxExempt =
+    typeof rawExempt === 'object' && rawExempt && (rawExempt as { exempt?: boolean }).exempt
+      ? (rawExempt as Cart['taxExempt'])
+      : rawExempt === true || q.receipt.taxExempt
+        ? { exempt: true }
+        : undefined;
+  const restoredPayments = Array.isArray(q.payload.payments) ? (q.payload.payments as Payment[]) : [];
+  const restoredTip = typeof q.payload.tip === 'number' && q.payload.tip > 0 ? q.payload.tip : undefined;
   cart.value = {
     lines,
     customer,
@@ -565,8 +574,13 @@ async function editQueuedInCart(q: QueuedOrder) {
     note: typeof q.payload.note === 'string' ? q.payload.note : '',
     notePrivate: q.payload.note_private ? true : undefined,
     fulfil,
+    taxExempt,
+    recovery: {
+      replacingClientId: q.client_id,
+      ...(restoredTip !== undefined ? { tip: restoredTip } : {}),
+      ...(restoredPayments.length ? { payments: restoredPayments } : {}),
+    },
   };
-  await discardQueued(q.client_id);
   screen.value = 'sell';
   notify('Failed sale loaded into cart.');
 }
@@ -574,38 +588,61 @@ async function editQueuedInCart(q: QueuedOrder) {
 function Queued() {
   if (!queue.value.length) return <p class="muted">Every sale has been saved to the shop.</p>;
   return (
-    <ul class="order-list">
-      {queue.value.map((q) => (
-        <li key={q.client_id} class={q.status}>
-          <div class="grow">
-            <strong>{money(q.receipt.total)}</strong> <span class="muted">{new Date(q.created_at).toLocaleString()}</span>
-            <div class="small">{q.receipt.lines.map((l) => `${l.qty} × ${l.name}`).join(', ')}</div>
-            <div class="small">
-              {q.status === 'failed' ? <span class="error">{q.error}</span> : q.error ? `Waiting to sync (${q.error})` : 'Waiting to sync'}
-              {q.email_to && <span class="muted">. Receipt goes to {q.email_to}.</span>}
-            </div>
-          </div>
-          <button onClick={() => void printOrThermal({ ...q.receipt, copy: true })}>Reprint</button>
-          <button onClick={() => void printOrThermal({ ...q.receipt, gift: true })}>Gift receipt</button>
-          {q.status === 'failed' && (
-            <>
-              <button onClick={() => void editQueuedInCart(q)}>Edit in cart</button>
-              <button onClick={() => void retryQueued(q.client_id)}>Retry</button>
-              <button
-                class="danger"
-                onClick={async () => {
-                  if (await confirmAction('Discard this sale? It will not reach WooCommerce.', { title: 'Discard failed sale', confirmLabel: 'Discard', danger: true })) {
-                    void discardQueued(q.client_id);
-                  }
-                }}
-              >
-                Discard
-              </button>
-            </>
-          )}
-        </li>
-      ))}
-    </ul>
+    <>
+      <StorageWarningBanner show={storagePersisted.value === false} />
+      <div class="row-actions">
+        <button
+          type="button"
+          onClick={() => void exportQueueJson().then((json) => downloadFile(`shoptill-unsynced-queue-${shopDay(shopNow())}.json`, [json], 'application/json'))}
+        >
+          Export unsynced queue (JSON)
+        </button>
+      </div>
+      <ul class="order-list">
+        {queue.value.map((q) => {
+          const stopped = q.status === 'failed' || !!q.dead_letter;
+          return (
+            <li key={q.client_id} class={stopped ? 'failed' : q.status}>
+              <div class="grow">
+                <strong>{money(q.receipt.total)}</strong> <span class="muted">{shopDateTime(q.created_at / 1000)}</span>
+                {q.dead_letter && <span class="badge out">Sync stopped ({q.attempts} tries)</span>}
+                <div class="small">{q.receipt.lines.map((l) => `${l.qty} × ${l.name}`).join(', ')}</div>
+                <div class="small">
+                  {stopped ? (
+                    <span class="error" role="alert">
+                      {q.error || 'Sync failed.'}
+                    </span>
+                  ) : q.error ? (
+                    `Waiting to sync (${q.error})`
+                  ) : (
+                    'Waiting to sync'
+                  )}
+                  {q.email_to && <span class="muted">. Receipt goes to {q.email_to}.</span>}
+                </div>
+              </div>
+              <button onClick={() => void printOrThermal({ ...q.receipt, copy: true })}>Reprint</button>
+              <button onClick={() => void printOrThermal({ ...q.receipt, gift: true })}>Gift receipt</button>
+              {stopped && (
+                <>
+                  <button onClick={() => void editQueuedInCart(q)}>Edit in cart</button>
+                  <button onClick={() => void retryQueued(q.client_id)}>Retry</button>
+                  <button
+                    class="danger"
+                    onClick={async () => {
+                      if (await confirmAction('Discard this sale? It will not reach WooCommerce.', { title: 'Discard failed sale', confirmLabel: 'Discard', danger: true })) {
+                        void discardQueued(q.client_id);
+                      }
+                    }}
+                  >
+                    Discard
+                  </button>
+                </>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
@@ -638,6 +675,11 @@ export function Orders() {
     setSearch('');
     setPage(1);
   }, [openToPack.value]);
+  useEffect(() => {
+    const onOpen = () => setTab('queue');
+    window.addEventListener('shoptill-open-queue', onOpen);
+    return () => window.removeEventListener('shoptill-open-queue', onOpen);
+  }, []);
   useEffect(() => {
     if (tab !== 'shop' || !online.value) return;
     const timer = setTimeout(load, 250);
@@ -687,7 +729,7 @@ export function Orders() {
               ))}
             </select>
           </div>
-          {error && <p class="error">{error}</p>}
+          {error && <p class="error" role="alert">{error}</p>}
           {!result && !error && <Spinner />}
           <ul class="order-list">
             {result?.orders.map((o) => (

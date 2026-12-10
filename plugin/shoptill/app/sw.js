@@ -3,7 +3,8 @@
 // the app keeps its own data in IndexedDB.
 const SHELL = 'shoptill-shell';
 const IMAGES = 'shoptill-images';
-const MAX_IMAGES = 400;
+const MAX_IMAGES = 2000;
+let cachedImageCount = -1;
 // Past this a flaky connection is worse than the cached till.
 const NAVIGATION_TIMEOUT = 4000;
 const scope = self.registration.scope;
@@ -37,6 +38,7 @@ function isTillNavigation(req) {
 }
 
 function isStaticShellRequest(req, url) {
+  if (url.origin !== scopeUrl.origin) return false;
   if (url.pathname.includes('/assets/')) return true;
   if (req.destination === 'script' || req.destination === 'style' || req.destination === 'manifest') return true;
   return (
@@ -47,12 +49,20 @@ function isStaticShellRequest(req, url) {
   );
 }
 
+async function fetchNoStore(cache, url) {
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  await cache.put(url, res);
+}
+
 async function cacheShell(res) {
   if (!res.ok) throw new Error(`shell ${res.status}`);
   const html = await res.clone().text();
   const bundles = bundleUrls(html, scope);
   // A login page, a maintenance page or a hotel wifi portal must never replace a working till.
-  if (!bundles.length || !html.includes('window.SHOPTILL=')) throw new Error('not the till');
+  if (!bundles.length || (!html.includes('window.SHOPTILL=') && !html.includes('id="shoptill-config"'))) {
+    throw new Error('not the till');
+  }
   const extras = shellExtras(html, scope);
   const wanted = new Set([...bundles, ...extras]);
 
@@ -71,10 +81,10 @@ async function cacheShell(res) {
 
   await Promise.all(
     bundles.map(async (url) => {
-      if (!(await cache.match(url))) await cache.add(url);
+      if (!(await cache.match(url))) await fetchNoStore(cache, url);
     }),
   );
-  await Promise.all(extras.map((url) => cache.add(url).catch(() => {})));
+  await Promise.all(extras.map((url) => fetchNoStore(cache, url).catch(() => {})));
   await cache.put(scope, res);
 
   const keep = new Set([...wanted, ...prevBundles, scope, PREV_ASSETS_KEY]);
@@ -102,7 +112,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.includes('/wp-json/') || url.searchParams.has('rest_route')) return;
 
   if (isTillNavigation(req)) {
-    const network = fetch(req);
+    const network = fetch(req, { cache: 'no-store' });
     // Extended now: once the cached shell has answered a slow load, it's too late to ask.
     event.waitUntil(network.then((res) => res.ok && cacheShell(res.clone())).catch(() => {}));
     event.respondWith(
@@ -111,9 +121,8 @@ self.addEventListener('fetch', (event) => {
         const cached = await shell.match(scope);
         if (!cached) return network;
         const slow = new Promise((resolve) => setTimeout(() => resolve(cached), NAVIGATION_TIMEOUT));
-        // A 5xx or a security plugin's block page is no reason to lose a working till.
-        // Navigations don't follow redirects in here, so a redirect arrives opaque and the page must still get it.
-        const usable = network.then((res) => (res.ok || res.type === 'opaqueredirect' ? res : cached));
+        // A 5xx, security block, or opaqueredirect to a login/maintenance page must not lose a working till.
+        const usable = network.then((res) => (res.ok && res.type !== 'opaqueredirect' ? res : cached));
         return Promise.race([usable, slow]).catch(() => cached);
       })(),
     );
@@ -127,7 +136,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (req.destination === 'image') {
+  if (req.destination === 'image' && (url.protocol === 'http:' || url.protocol === 'https:') && !url.searchParams.has('shoptill_qr')) {
     event.respondWith(
       caches.open(IMAGES).then(async (cache) => {
         const shellHit = await (await caches.open(SHELL)).match(req);
@@ -136,13 +145,21 @@ self.addEventListener('fetch', (event) => {
         if (hit) return hit;
         const res = await fetch(req);
         // Opaque cross-origin responses are padded to megabytes of quota each, so they are not kept.
-        if (res.ok) {
+        if (res.ok && res.type !== 'opaque') {
           event.waitUntil(
-            cache
-              .put(req, res.clone())
-              .then(() => cache.keys())
-              .then((keys) => Promise.all(keys.slice(0, Math.max(0, keys.length - MAX_IMAGES)).map((k) => cache.delete(k))))
-              .catch(() => {}),
+            (async () => {
+              const est = await self.navigator?.storage?.estimate?.().catch(() => null);
+              if (est && est.quota && est.usage / est.quota > 0.8) return;
+              await cache.put(req, res.clone());
+              if (cachedImageCount < 0) cachedImageCount = (await cache.keys()).length;
+              else cachedImageCount++;
+              if (cachedImageCount > MAX_IMAGES) {
+                const keys = await cache.keys();
+                const excess = Math.max(0, keys.length - MAX_IMAGES);
+                if (excess > 0) await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+                cachedImageCount = keys.length - excess;
+              }
+            })().catch(() => {}),
           );
         }
         return res;

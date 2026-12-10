@@ -1,5 +1,6 @@
 import { signal } from '@preact/signals';
 import { api, ApiError, config, setToken, setUnauthorizedHandler, NetworkError, type Bootstrap, type Order, type Product, type User } from './api';
+import { setScaleRules } from './barcode';
 import { emptyCart, type Cart } from './cart';
 import { normalizeBootstrap } from './bootstrap';
 import { db, delKv, delKvIf, forgetUser, getKv, setKv, type QueuedOrder } from './db';
@@ -13,6 +14,10 @@ export const signedIn = signal<boolean | null>(null);
 export const synced = signal<Record<string, { id: number; number: string }>>({});
 /** The server runs a newer build of the till than this page. */
 export const updateReady = signal(false);
+/** Whether persistent origin storage has been granted by the browser (false on Safari tabs). */
+export const storagePersisted = signal<boolean | null>(null);
+
+export const MAX_ATTEMPTS = 10;
 
 let clockSkew = 0;
 /** The shop's clock, so a tablet set a few minutes out doesn't make its sales look late, or early. */
@@ -41,11 +46,29 @@ async function track<T>(p: Promise<T>): Promise<T> {
   }
 }
 
+async function checkStoragePersistence() {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage) {
+      storagePersisted.value = false;
+      return;
+    }
+    const already = await navigator.storage.persisted?.();
+    if (already) {
+      storagePersisted.value = true;
+      return;
+    }
+    storagePersisted.value = (await navigator.storage.persist?.()) ?? false;
+  } catch {
+    storagePersisted.value = false;
+  }
+}
+
 function applyBootstrap(raw: Bootstrap) {
   const b = normalizeBootstrap(raw);
   boot.value = b;
   updateReady.value = !!b.version && config.version !== 'dev' && b.version !== config.version;
   setCurrency(b.currency);
+  if (b.scale_rules) setScaleRules(b.scale_rules);
   const current = register.value && b.registers.find((r) => r.id === register.value!.id);
   if (register.value && !current) register.value = null;
   else if (current) register.value = current;
@@ -64,19 +87,22 @@ export async function restore() {
   ]);
   if (savedTheme) theme.value = savedTheme;
   clockSkew = skew ?? 0;
-  await loadQueue();
   await restoreRequestIds().catch(() => {});
   // Kept when signed out too, or the first save would wipe the open sale.
   if (savedCart) cart.value = savedCart;
   if (!token || !b) {
+    await loadQueue();
+    void checkStoragePersistence();
     signedIn.value = false;
     return;
   }
   setToken((ours = token));
   register.value = reg ?? null;
   applyBootstrap(b);
+  await loadQueue();
   lastSync.value = since ?? null;
   await loadProducts();
+  void checkStoragePersistence();
   signedIn.value = true;
 }
 
@@ -111,9 +137,9 @@ export async function signIn(username: string, password: string) {
   }
   await setKv('token', token);
   await setKv('bootstrap', b);
-  // Asks the browser not to evict the queue of unsynced sales when the device runs short of space.
-  void navigator.storage?.persist?.().catch(() => false);
+  void checkStoragePersistence();
   applyBootstrap(b);
+  await loadQueue();
   if (!register.value && b.registers.length === 1) chooseRegister(b.registers[0]);
   signedIn.value = true;
   channel?.postMessage('signIn');
@@ -298,9 +324,17 @@ export async function saveEdited(p: Product) {
 /** Other tabs of the till share the queue in IndexedDB; this tells them when it changes. */
 let channel: BroadcastChannel | null = null;
 
+function belongsToCurrentUser(q: QueuedOrder): boolean {
+  const uid = boot.value?.user?.id;
+  if (!uid) return true;
+  if (q.user_id !== undefined) return q.user_id === uid;
+  const payloadCashier = typeof q.payload?.cashier_id === 'number' ? q.payload.cashier_id : undefined;
+  return payloadCashier === undefined || payloadCashier === uid;
+}
+
 export async function loadQueue() {
   const all = await (await db()).getAll('queue');
-  queue.value = all.sort((a, b) => a.created_at - b.created_at);
+  queue.value = all.filter(belongsToCurrentUser).sort((a, b) => a.created_at - b.created_at);
   return queue.value;
 }
 
@@ -356,11 +390,47 @@ async function updateQueued(d: Awaited<ReturnType<typeof db>>, clientId: string,
   return item;
 }
 
-export async function enqueue(order: QueuedOrder) {
-  await (await db()).put('queue', order);
+export async function enqueue(order: QueuedOrder, opts?: { clearCart?: boolean; replaceClientId?: string }) {
+  const uid = boot.value?.user?.id;
+  const tagged: QueuedOrder = order.user_id === undefined && uid ? { ...order, user_id: uid } : order;
+  const dbMod = await import('./db');
+  if (opts?.clearCart !== false && Object.keys(dbMod).includes('enqueueAndClearCart')) {
+    await dbMod.enqueueAndClearCart(tagged, emptyCart(), opts?.replaceClientId);
+  } else {
+    await (await db()).put('queue', tagged);
+  }
   // The sale is saved now; a failure past here must not tell the cashier it wasn't.
   await queueChanged().catch(() => {});
   void flushQueue(true);
+}
+
+const SECRET_KEY_RE = /^(?:token|password|secret|auth|authorization|api_?key)$/i;
+
+function stripSecrets(val: unknown): unknown {
+  if (Array.isArray(val)) return val.map(stripSecrets);
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (k === 'cost' || SECRET_KEY_RE.test(k)) continue;
+      out[k] = stripSecrets(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+/** Exports the current user's unsynced queue as JSON for emergency backup, stripping cost and credentials. */
+export async function exportQueueJson(): Promise<string> {
+  const all = await (await db()).getAll('queue').catch(() => queue.value);
+  const scoped = all.filter(belongsToCurrentUser).sort((a, b) => a.created_at - b.created_at);
+  return JSON.stringify(
+    {
+      exported_at: new Date().toISOString(),
+      orders: scoped.map((q) => stripSecrets(q)),
+    },
+    null,
+    2,
+  );
 }
 
 let flushing: Promise<void> | null = null;
@@ -409,10 +479,14 @@ async function doFlush() {
   let waits = false;
   let unauthorized = false;
   let transientFailure = false;
+  let any5xx = false;
+  let succeeded = 0;
   for (const item of queue.value.filter((q) => q.status === 'pending')) {
     try {
-      const order: Order | null = await track(api.createOrder(item.payload));
+      const payload = item.attempts > 0 || !online.value ? { ...item.payload, offline: true } : item.payload;
+      const order: Order | null = await track(api.createOrder(payload));
       if (!order?.id) throw new ApiError('The shop sent back an empty reply.', 502, 'empty_reply');
+      succeeded++;
       flushFailures = 0;
       flushBackoffUntil = 0;
       synced.value = { ...synced.value, [item.client_id]: { id: order.id, number: order.number } };
@@ -438,20 +512,35 @@ async function doFlush() {
           e.status === 422 ||
           (e.status >= 400 && e.status < 500 && ![401, 429].includes(e.status) && e.code.startsWith('shoptill_')));
       const error = e instanceof Error ? e.message : String(e);
-      await updateQueued(d, item.client_id, (q) => ({ ...q, status: refused ? 'failed' : 'pending', error, attempts: q.attempts + 1 }));
-      if (refused) notify(`A sale could not be saved: ${error}`, 'error');
+      let hitDeadLetter = false;
+      await updateQueued(d, item.client_id, (q) => {
+        const attempts = q.attempts + 1;
+        const deadLetter = !refused && attempts >= MAX_ATTEMPTS;
+        hitDeadLetter = deadLetter;
+        return {
+          ...q,
+          status: refused || deadLetter ? 'failed' : 'pending',
+          dead_letter: deadLetter || q.dead_letter,
+          error: deadLetter ? `${error} (stopped after ${MAX_ATTEMPTS} attempts)` : error,
+          attempts,
+        };
+      });
+      if (refused || hitDeadLetter) notify(`A sale could not be saved: ${error}`, 'error');
       if (e instanceof ApiError && e.status === 401) {
         unauthorized = true;
         break;
       }
-      // Keep the reason on the queued sale and back off on rate limits, outages, or network errors.
-      if (!(e instanceof ApiError) || e.status === 429 || e.status >= 500) {
+      // Network outages and 429 rate limits stop the pass; 5xx on one order advances so healthy orders behind it still sync.
+      if (!(e instanceof ApiError) || e.status === 429) {
         transientFailure = true;
         break;
       }
+      if (e.status >= 500) {
+        any5xx = true;
+      }
     }
   }
-  if (transientFailure) {
+  if (transientFailure || (any5xx && succeeded === 0)) {
     flushFailures++;
     flushBackoffUntil = Date.now() + Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (flushFailures - 1));
   }

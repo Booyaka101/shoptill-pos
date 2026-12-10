@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const kvMocks = vi.hoisted(() => ({
+  store: new Map<string, unknown>(),
+}));
+vi.mock('../../src/db', () => ({
+  getKv: async (key: string) => kvMocks.store.get(key),
+  setKv: async (key: string, val: unknown) => { kvMocks.store.set(key, val); },
+}));
 
 function setupUsb(usb: Record<string, unknown>) {
   const listeners = new Map<string, (e: unknown) => void>();
@@ -11,6 +19,7 @@ function setupUsb(usb: Record<string, unknown>) {
   return listeners;
 }
 
+beforeEach(() => kvMocks.store.clear());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('WebUSB printer transport', () => {
@@ -115,5 +124,100 @@ describe('WebUSB printer transport', () => {
     listeners.get('disconnect')?.({ device: okDevice });
     expect(printer.connected.value).toBe(false);
     expect(printer.name.value).toBeNull();
+  });
+
+  it('sets driver_locked, no_endpoint, permission_denied, and unsupported errors on printerError', async () => {
+    vi.resetModules();
+    vi.stubGlobal('navigator', {});
+    const noUsb = await import('../../src/escpos');
+    expect(await noUsb.connectPrinter()).toBe(false);
+    expect(noUsb.printerError.value?.code).toBe('unsupported');
+
+    vi.resetModules();
+    const lockedDevice = {
+      productName: 'Windows USB Printer',
+      configuration: {
+        interfaces: [{ interfaceNumber: 0, alternates: [{ alternateSetting: 0, interfaceClass: 7, endpoints: [{ endpointNumber: 1, direction: 'out', type: 'bulk' }] }] }],
+      },
+      open: vi.fn().mockResolvedValue(undefined),
+      claimInterface: vi.fn().mockRejectedValue(Object.assign(new Error('Unable to claim interface'), { name: 'NetworkError' })),
+    };
+    const noEpDevice = {
+      productName: 'HID Device',
+      configuration: { interfaces: [{ interfaceNumber: 0, alternates: [{ alternateSetting: 0, interfaceClass: 3, endpoints: [] }] }] },
+      open: vi.fn().mockResolvedValue(undefined),
+    };
+    const deniedDevice = {
+      productName: 'Denied Printer',
+      configuration: { interfaces: [] },
+      open: vi.fn().mockRejectedValue(Object.assign(new Error('Access denied'), { name: 'SecurityError' })),
+    };
+    const requestDevice = vi.fn()
+      .mockResolvedValueOnce(lockedDevice)
+      .mockResolvedValueOnce(noEpDevice)
+      .mockResolvedValueOnce(deniedDevice);
+    setupUsb({ requestDevice });
+
+    const { connectPrinter, printerError } = await import('../../src/escpos');
+    expect(await connectPrinter()).toBe(false);
+    expect(printerError.value?.code).toBe('driver_locked');
+
+    expect(await connectPrinter()).toBe(false);
+    expect(printerError.value?.code).toBe('no_endpoint');
+
+    expect(await connectPrinter()).toBe(false);
+    expect(printerError.value?.code).toBe('permission_denied');
+  });
+
+  it('matches the saved USB descriptor in resumePrinter() and persists descriptors on connectPrinter()', async () => {
+    vi.resetModules();
+    const otherDevice = {
+      vendorId: 0x1111,
+      productId: 0x2222,
+      serialNumber: 'OTHER',
+      productName: 'Barcode Scanner',
+      configuration: {
+        interfaces: [{ interfaceNumber: 0, alternates: [{ alternateSetting: 0, interfaceClass: 7, endpoints: [{ endpointNumber: 1, direction: 'out', type: 'bulk' }] }] }],
+      },
+      open: vi.fn().mockResolvedValue(undefined),
+      claimInterface: vi.fn().mockResolvedValue(undefined),
+    };
+    const targetDevice = {
+      vendorId: 0x04b8,
+      productId: 0x0202,
+      serialNumber: 'TM88-001',
+      productName: 'Epson TM-T88',
+      configuration: {
+        interfaces: [{ interfaceNumber: 0, alternates: [{ alternateSetting: 0, interfaceClass: 7, endpoints: [{ endpointNumber: 1, direction: 'out', type: 'bulk' }] }] }],
+      },
+      open: vi.fn().mockResolvedValue(undefined),
+      claimInterface: vi.fn().mockResolvedValue(undefined),
+    };
+    const requestDevice = vi.fn().mockResolvedValueOnce(targetDevice);
+    const getDevices = vi.fn().mockResolvedValue([otherDevice, targetDevice]);
+    setupUsb({ requestDevice, getDevices });
+
+    const mod = await import('../../src/escpos');
+    expect(await mod.connectPrinter()).toBe(true);
+    expect(kvMocks.store.get('printer')).toEqual({ vendorId: 0x04b8, productId: 0x0202, serialNumber: 'TM88-001' });
+
+    // Simulate reload: reset module and resume from persisted descriptor; picks targetDevice instead of otherDevice.
+    vi.resetModules();
+    targetDevice.open.mockClear();
+    otherDevice.open.mockClear();
+    setupUsb({ requestDevice: vi.fn(), getDevices });
+    const reloaded = await import('../../src/escpos');
+    expect(await reloaded.resumePrinter()).toBe(true);
+    expect(otherDevice.open).not.toHaveBeenCalled();
+    expect(targetDevice.open).toHaveBeenCalledTimes(1);
+    expect(reloaded.printer.name.value).toBe('Epson TM-T88');
+
+    // If saved descriptor matches no attached device, resumePrinter() returns false without claiming the wrong device.
+    vi.resetModules();
+    kvMocks.store.set('printer', { vendorId: 0x9999, productId: 0x8888, serialNumber: 'MISSING' });
+    setupUsb({ requestDevice: vi.fn(), getDevices });
+    const unmatched = await import('../../src/escpos');
+    expect(await unmatched.resumePrinter()).toBe(false);
+    expect(unmatched.printer.connected.value).toBe(false);
   });
 });

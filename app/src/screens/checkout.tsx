@@ -24,10 +24,20 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const t = cartTotals.value!;
   const methods = Object.entries(boot.value?.payment_methods ?? {});
   const dp = decimals();
-  const [payments, setPayments] = useState<Tender[]>([]);
+  const rec = cart.value.recovery;
+  const [payments, setPayments] = useState<Tender[]>(() =>
+    (rec?.payments ?? []).map((p) => ({
+      method: p.method,
+      label: p.label ?? boot.value?.payment_methods[p.method] ?? p.method,
+      amount: p.amount,
+      tendered: p.tendered,
+      change: p.change,
+      reference: p.reference,
+    })),
+  );
   const [method, setMethod] = useState(methods[0]?.[0] ?? 'cash');
   const [reference, setReference] = useState('');
-  const [tip, setTip] = useState(0);
+  const [tip, setTip] = useState(() => rec?.tip ?? 0);
   const showTips = !!boot.value?.tips && payments.length === 0;
   const tipTotal = round(t.total + tip);
   const paid = round(payments.reduce((s, p) => s + p.amount, 0));
@@ -97,6 +107,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
       const b = boot.value!;
       const lines = wireLines(c, dp);
       const couponTotal = phpRound(Object.values(c.couponDiscounts).reduce((s, d) => s + d, 0), dp);
+      const isExempt = !!(c.taxExempt?.exempt || c.customer?.is_vat_exempt);
       const receipt: Receipt = {
         client_id: clientId,
         number: null,
@@ -118,7 +129,8 @@ export function Checkout({ onClose }: { onClose: () => void }) {
         total: tipTotal,
         fees: tip > 0 ? [{ label: 'Tip', amount: tip }] : undefined,
         prices_include_tax: b.tax.prices_include_tax,
-        payments: all.map(({ method, label, amount, tendered, change }) => ({ method, label, amount, tendered, change })),
+        taxExempt: isExempt || undefined,
+        payments: all.map(({ method, label, amount, tendered, change, reference }) => ({ method, label, amount, tendered, change, ...(reference ? { reference } : {}) })),
         customer: c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '',
         email: c.customer?.email ?? '',
         note: c.notePrivate ? '' : c.note,
@@ -129,32 +141,36 @@ export function Checkout({ onClose }: { onClose: () => void }) {
         refunded: 0,
         owed: payLater ? round(tipTotal - all.reduce((s, p) => s + p.amount, 0)) : 0,
       };
-      await enqueue({
-        client_id: clientId,
-        status: 'pending',
-        attempts: 0,
-        created_at: Date.now(),
-        receipt,
-        payload: {
+      await enqueue(
+        {
           client_id: clientId,
-          register_id: register.value?.id,
-          cashier_id: b.user.id,
-          lines,
-          coupons: c.coupons,
-          customer_id: c.customer?.id ?? 0,
-          note: c.note,
-          note_private: c.notePrivate || undefined,
-          fulfil: c.fulfil?.how,
-          ship_to: c.fulfil?.how === 'deliver' ? c.fulfil.to : undefined,
-          delivery_charge: c.fulfil?.how === 'deliver' && c.fulfil.charge ? c.fulfil.charge : undefined,
-          payments: all.map(({ method, amount, tendered, reference }) => ({ method, amount, tendered, reference })),
-          created_at: shopNow(),
-          offline: !online.value,
-          expected_total: tipTotal,
-          pay_later: payLater || undefined,
-          tip: tip > 0 ? tip : undefined,
+          status: 'pending',
+          attempts: 0,
+          created_at: Date.now(),
+          receipt,
+          payload: {
+            client_id: clientId,
+            register_id: register.value?.id,
+            cashier_id: b.user.id,
+            lines,
+            coupons: c.coupons,
+            customer_id: c.customer?.id ?? 0,
+            note: c.note,
+            note_private: c.notePrivate || undefined,
+            fulfil: c.fulfil?.how,
+            ship_to: c.fulfil?.how === 'deliver' ? c.fulfil.to : undefined,
+            delivery_charge: c.fulfil?.how === 'deliver' && c.fulfil.charge ? c.fulfil.charge : undefined,
+            payments: all.map(({ method, amount, tendered, reference }) => ({ method, amount, tendered, reference })),
+            created_at: shopNow(),
+            offline: !online.value,
+            expected_total: tipTotal,
+            pay_later: payLater || undefined,
+            tip: tip > 0 ? tip : undefined,
+            tax_exempt: c.taxExempt?.exempt ? c.taxExempt : c.customer?.is_vat_exempt ? { exempt: true } : undefined,
+          },
         },
-      });
+        { clearCart: true, replaceClientId: c.recovery?.replacingClientId },
+      );
       heldCart.value = null;
       cart.value = emptyCart();
       checkingOut.value = false;
@@ -248,11 +264,18 @@ export function Checkout({ onClose }: { onClose: () => void }) {
                   <span class="num">{money(t.shipping.display)}</span>
                 </li>
               )}
-              {t.tax > 0 && (
+              {(c.taxExempt?.exempt || c.customer?.is_vat_exempt) ? (
                 <li class="muted">
-                  <span>{boot.value?.tax.prices_include_tax ? 'Includes tax' : 'Tax'}</span>
-                  <span class="num">{money(t.tax)}</span>
+                  <span>Tax</span>
+                  <span class="num">Tax exempt</span>
                 </li>
+              ) : (
+                t.tax > 0 && (
+                  <li class="muted">
+                    <span>{boot.value?.tax.prices_include_tax ? 'Includes tax' : 'Tax'}</span>
+                    <span class="num">{money(t.tax)}</span>
+                  </li>
+                )
               )}
               {tip > 0 && (
                 <li class="muted">
@@ -310,6 +333,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
               value={reference}
               onInput={(e) => setReference(e.currentTarget.value)}
               onKeyDown={(e) => {
+                if (e.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   if (entered > 0 && remaining > 0) take(entered);

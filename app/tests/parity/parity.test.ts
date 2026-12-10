@@ -192,6 +192,19 @@ describe.skipIf(!url || !token)('totals parity with WooCommerce', () => {
     expect(mismatches).toEqual([]);
   });
 
+  it.each(['inherit', 'zero-rate'] as const)('matches delivery charges under shipping_tax_class=%s', { timeout: 300_000 }, async (shippingTaxClass) => {
+    await withShopOptions({ woocommerce_shipping_tax_class: shippingTaxClass }, async () => {
+      const { mismatches, tax } = await runParityBatch({
+        count: 8,
+        seed: shippingTaxClass === 'inherit' ? 53 : 59,
+        withDelivery: true,
+        customOnly: !canPrice,
+      });
+      expect(tax.shipping_tax_class).toBe(shippingTaxClass);
+      expect(mismatches).toEqual([]);
+    });
+  });
+
   it.each(['no', 'yes'] as const)('matches round_at_subtotal=%s across standard carts', { timeout: 300_000 }, async (roundAtSubtotal) => {
     await withShopOptions({ woocommerce_tax_round_at_subtotal: roundAtSubtotal }, async () => {
       const { mismatches, tax } = await runParityBatch({

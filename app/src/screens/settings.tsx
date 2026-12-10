@@ -1,12 +1,13 @@
 import { useState } from 'preact/hooks';
 import { config } from '../api';
 import { clearAll } from '../db';
-import { connectPrinter, escposReceipt, kick, printer, printBytes } from '../escpos';
+import { connectPrinter, escposReceipt, kick, printer, printerError, printBytes } from '../escpos';
 import { idleSignout, kiosk } from '../kiosk';
 import { ACCENTS, accent, accentCustom, density, haptics, solid, sounds, textSize, trueBlack } from '../prefs';
-import { boot, lastSync, pendingCount, products, register, syncing, theme } from '../state';
-import { chooseRegister, loadQueue, pollStock, signOut, syncCatalogue } from '../sync';
-import { confirmAction, Spinner } from '../ui';
+import { boot, lastSync, pendingCount, products, queue, register, syncing, theme } from '../state';
+import { shopDateTime, shopDay } from '../time';
+import { chooseRegister, exportQueueJson, loadQueue, pollStock, shopNow, signOut, storagePersisted, syncCatalogue } from '../sync';
+import { confirmAction, downloadFile, Spinner, StorageWarningBanner } from '../ui';
 
 export function Settings() {
   const [message, setMessage] = useState('');
@@ -166,6 +167,16 @@ export function Settings() {
         ) : (
           <p class="muted">This browser cannot talk to USB printers (Chrome or Edge can). Receipts keep using the browser's print dialog.</p>
         )}
+        {!printer.connected.value && printerError.value && (
+          <div class="banner error" role="alert">
+            <strong>{printerError.value.message}</strong>
+            {printerError.value.code === 'driver_locked' && (
+              <span>
+                Windows bound the default <code>usbprint.sys</code> spooler driver to this printer, which blocks browser WebUSB access. Use a local print bridge (such as QZ Tray) for Windows printing, or install the WinUSB driver if dedicating this printer to Chrome or Edge.
+              </span>
+            )}
+          </div>
+        )}
         <div class="row-actions">
           {'usb' in navigator && (
             <>
@@ -203,12 +214,23 @@ export function Settings() {
       <section>
         <h2>Sync</h2>
         <p>
-          {products.value.size} products on this device. Last synced {lastSync.value ? new Date(lastSync.value * 1000).toLocaleString() : 'never'}.
+          {products.value.size} products on this device. Last synced {lastSync.value ? shopDateTime(lastSync.value) : 'never'}.
         </p>
         <p>{pendingCount.value ? `${pendingCount.value} sales waiting to sync.` : 'No sales waiting.'}</p>
-        <button onClick={resync} disabled={syncing.value}>
-          {syncing.value ? <Spinner /> : 'Re-sync products'}
-        </button>
+        <StorageWarningBanner show={queue.value.length > 0 && storagePersisted.value === false} />
+        <div class="row-actions">
+          <button onClick={resync} disabled={syncing.value}>
+            {syncing.value ? <Spinner /> : 'Re-sync products'}
+          </button>
+          {queue.value.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void exportQueueJson().then((json) => downloadFile(`shoptill-unsynced-queue-${shopDay(shopNow())}.json`, [json], 'application/json'))}
+            >
+              Export unsynced queue (JSON)
+            </button>
+          )}
+        </div>
         {message && <p class="muted">{message}</p>}
       </section>
 

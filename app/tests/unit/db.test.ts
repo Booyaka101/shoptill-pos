@@ -44,7 +44,7 @@ describe('conditional token removal', () => {
 });
 
 describe('forgetUser and deferred blocking reload', () => {
-  it('clears recent and clockSkew alongside cart and lastSync in forgetUser()', async () => {
+  it('clears recent, clockSkew, customItems, and requestIds alongside cart and lastSync in forgetUser()', async () => {
     const { forgetUser } = await import('../../src/db');
     await forgetUser();
     expect(mocks.clear).toHaveBeenCalledTimes(2);
@@ -52,6 +52,8 @@ describe('forgetUser and deferred blocking reload', () => {
     expect(mocks.remove).toHaveBeenCalledWith('lastSync');
     expect(mocks.remove).toHaveBeenCalledWith('recent');
     expect(mocks.remove).toHaveBeenCalledWith('clockSkew');
+    expect(mocks.remove).toHaveBeenCalledWith('customItems');
+    expect(mocks.remove).toHaveBeenCalledWith('requestIds');
   });
 
   it('defers IDB blocking reload while checkout is active and runs it once idle', async () => {

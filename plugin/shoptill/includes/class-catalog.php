@@ -12,8 +12,9 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Catalog {
 
-	const SELLABLE_TYPES = array( 'simple', 'variable', 'variation' );
-	const META_HIDDEN    = '_shoptill_hidden';
+	const SELLABLE_TYPES      = array( 'simple', 'variable', 'variation' );
+	const META_HIDDEN         = '_shoptill_hidden';
+	const META_VARIABLE_PRICE = '_shoptill_variable_price';
 
 	/**
 	 * One page of products, oldest ID first.
@@ -158,7 +159,7 @@ final class Catalog {
 			static function ( $term ) {
 				return array(
 					'id'     => $term->term_id,
-					'name'   => html_entity_decode( $term->name ),
+					'name'   => html_entity_decode( $term->name, ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
 					'parent' => $term->parent,
 				);
 			},
@@ -172,18 +173,13 @@ final class Catalog {
 	 * applies to orders. The till repeats the same maths offline.
 	 */
 	public static function tax_config() {
-		$classes = array_merge( array( '' ), WC_Tax::get_tax_class_slugs() );
-		$rates   = array();
+		$classes        = array_merge( array( '' ), WC_Tax::get_tax_class_slugs() );
+		$base_location  = Orders::base_location();
+		$rates          = array();
+		$shipping_rates = array();
 		foreach ( $classes as $class ) {
-			$rates[ $class ] = array();
-			foreach ( WC_Tax::get_base_tax_rates( $class ) as $rate_id => $rate ) {
-				$rates[ $class ][] = array(
-					'id'       => (int) $rate_id,
-					'rate'     => (float) $rate['rate'],
-					'label'    => $rate['label'],
-					'compound' => 'yes' === $rate['compound'],
-				);
-			}
+			$rates[ $class ]          = self::format_rates( WC_Tax::get_base_tax_rates( $class ) );
+			$shipping_rates[ $class ] = self::format_rates( WC_Tax::find_shipping_rates( $base_location + array( 'tax_class' => $class ) ) );
 		}
 
 		$class_names = array( '' => __( 'Standard', 'shoptill' ) );
@@ -200,7 +196,32 @@ final class Catalog {
 			'price_decimals'     => wc_get_price_decimals(),
 			'classes'            => $class_names,
 			'rates'              => $rates,
+			'shipping_tax_class' => (string) get_option( 'woocommerce_shipping_tax_class', 'inherit' ),
+			'shipping_rates'     => $shipping_rates,
 		);
+	}
+
+	private static function format_rates( array $raw ) {
+		$out = array();
+		foreach ( $raw as $rate_id => $rate ) {
+			$out[] = array(
+				'id'       => (int) $rate_id,
+				'rate'     => (float) $rate['rate'],
+				'label'    => html_entity_decode( (string) $rate['label'], ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
+				'compound' => 'yes' === $rate['compound'],
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether a product accepts price-embedded scale barcodes from cashiers without price-edit rights.
+	 */
+	public static function is_variable_price( WC_Product $product ) {
+		$parent_id = $product->is_type( 'variation' ) ? $product->get_parent_id() : 0;
+		$flag      = 'yes' === get_post_meta( $product->get_id(), self::META_VARIABLE_PRICE, true )
+			|| ( $parent_id && 'yes' === get_post_meta( $parent_id, self::META_VARIABLE_PRICE, true ) );
+		return (bool) apply_filters( 'shoptill_is_variable_price_product', $flag, $product );
 	}
 
 	/**
@@ -231,12 +252,13 @@ final class Catalog {
 			'id'                => $product->get_id(),
 			'parent_id'         => $product->get_parent_id(),
 			'type'              => $product->get_type(),
-			'name'              => html_entity_decode( $product->get_name() ),
+			'name'              => html_entity_decode( $product->get_name(), ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
 			'sku'               => $product->get_sku(),
 			'gtin'              => method_exists( $product, 'get_global_unique_id' ) ? $product->get_global_unique_id() : '',
 			'price'             => '' === $product->get_price() ? null : (float) $product->get_price(),
 			'regular_price'     => '' === $product->get_regular_price() ? null : (float) $product->get_regular_price(),
 			'on_sale'           => $product->is_on_sale(),
+			'variable_price'    => self::is_variable_price( $product ),
 			'tax_status'        => $product->get_tax_status(),
 			'tax_class'         => $product->get_tax_class(),
 			'manage_stock'      => $product->managing_stock(),
@@ -318,9 +340,9 @@ final class Catalog {
 				return new WP_Error( 'shoptill_stock', __( 'The previous stock must be a number.', 'shoptill' ), array( 'status' => 422 ) );
 			}
 			$counted = Orders::locked(
-				'shoptill_stock',
+				'stock_' . $product->get_stock_managed_by_id(),
 				static function () use ( $product, $changes ) {
-					wp_cache_delete( $product->get_stock_managed_by_id(), 'post_meta' );
+					self::clear_product_caches( $product );
 					$current = wc_get_product( $product->get_id() );
 					// A sale between opening the count and saving it would be undone by the new figure.
 					if ( isset( $changes['stock_was'] ) && wc_stock_amount( $changes['stock_was'] ) !== wc_stock_amount( $current->get_stock_quantity() ) ) {
@@ -335,13 +357,7 @@ final class Catalog {
 			if ( is_wp_error( $counted ) ) {
 				return $counted;
 			}
-			$stock_id = $product->get_stock_managed_by_id();
-			wp_cache_delete( $stock_id, 'post_meta' );
-			wp_cache_delete( $product->get_id(), 'post_meta' );
-			clean_post_cache( $stock_id );
-			clean_post_cache( $product->get_id() );
-			wc_delete_product_transients( $stock_id );
-			wc_delete_product_transients( $product->get_id() );
+			self::clear_product_caches( $product );
 		}
 		if ( $prices ) {
 			$product = wc_get_product( $product->get_id() );
@@ -367,9 +383,20 @@ final class Catalog {
 		if ( taxonomy_exists( $taxonomy ) ) {
 			$term = get_term_by( 'slug', $value, $taxonomy );
 			if ( $term ) {
-				return html_entity_decode( $term->name );
+				return html_entity_decode( $term->name, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 			}
 		}
 		return $value;
+	}
+
+	private static function clear_product_caches( WC_Product $product ) {
+		$stock_id   = $product->get_stock_managed_by_id();
+		$product_id = $product->get_id();
+		wp_cache_delete( $stock_id, 'post_meta' );
+		wp_cache_delete( $product_id, 'post_meta' );
+		clean_post_cache( $stock_id );
+		clean_post_cache( $product_id );
+		wc_delete_product_transients( $stock_id );
+		wc_delete_product_transients( $product_id );
 	}
 }

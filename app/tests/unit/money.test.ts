@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Currency } from '../../src/api';
-import { money, parseAmount, quickCash, round, setCurrency } from '../../src/money';
+import { formatDecimal, getCurrency, money, parseAmount, parseDecimal, quickCash, round, setCurrency } from '../../src/money';
 
 const usd: Currency = { code: 'USD', symbol: '$', position: 'left', decimals: 2, decimal_separator: '.', thousand_separator: ',' };
 const eur: Currency = { code: 'EUR', symbol: '€', position: 'right_space', decimals: 2, decimal_separator: ',', thousand_separator: '.' };
 const sek: Currency = { code: 'SEK', symbol: 'kr', position: 'right_space', decimals: 2, decimal_separator: ',', thousand_separator: ' ' };
 const jpy: Currency = { code: 'JPY', symbol: '¥', position: 'left', decimals: 0, decimal_separator: '.', thousand_separator: ',' };
+const inr: Currency = { code: 'INR', symbol: '₹', position: 'left', decimals: 2, decimal_separator: '.', thousand_separator: ',' };
+const idr: Currency = { code: 'IDR', symbol: 'Rp', position: 'left', decimals: 0, decimal_separator: ',', thousand_separator: '.' };
+const vnd: Currency = { code: 'VND', symbol: '₫', position: 'right', decimals: 0, decimal_separator: ',', thousand_separator: '.' };
+const krw: Currency = { code: 'KRW', symbol: '₩', position: 'left', decimals: 0, decimal_separator: '.', thousand_separator: ',' };
 
 afterEach(() => setCurrency(usd));
 
@@ -18,6 +22,13 @@ describe('money', () => {
     expect(money(1234.5)).toBe('1.234,50 €');
     setCurrency(jpy);
     expect(money(1234.4)).toBe('¥1,234');
+  });
+
+  it('formats INR amounts with lakh/crore grouping and exposes getCurrency()', () => {
+    setCurrency(inr);
+    expect(getCurrency().code).toBe('INR');
+    expect(money(100000)).toBe('₹1,00,000.00');
+    expect(money(1234567.5)).toBe('₹12,34,567.50');
   });
 });
 
@@ -32,11 +43,45 @@ describe('parseAmount', () => {
     expect(parseAmount('1 234,56')).toBe(1234.56);
   });
 
-  it('takes a plain dot as the decimal point', () => {
+  it('takes a plain dot as the decimal point when dot is not the thousand separator', () => {
     setCurrency(eur);
     expect(parseAmount('2.50')).toBe(2.5);
     setCurrency(sek);
     expect(parseAmount('19.95')).toBe(19.95);
+    expect(parseAmount('1.500')).toBe(1.5);
+  });
+
+  it('treats dot-thousands 1.500 as 1500 in comma-decimal locales', () => {
+    setCurrency(eur);
+    expect(parseAmount('1.500')).toBe(1500);
+    expect(parseAmount('12.500,75')).toBe(12500.75);
+    expect(parseAmount('1,500')).toBe(1.5);
+    expect(parseAmount('1.234.567')).toBe(1234567);
+
+    setCurrency(idr);
+    expect(parseAmount('1.500')).toBe(1500);
+    expect(parseAmount('12.50')).toBeNaN();
+  });
+
+  it('supports Indian lakh/crore grouping and rejects malformed groupings', () => {
+    setCurrency(inr);
+    expect(parseAmount('1,00,000.00')).toBe(100000);
+    expect(parseAmount('12,34,567.5')).toBe(1234567.5);
+    expect(parseAmount('1,23,4')).toBeNaN();
+    expect(parseAmount('1,234,56')).toBeNaN();
+  });
+
+  it('normalizes Unicode digits, Unicode separators, and BiDi marks', () => {
+    setCurrency(usd);
+    expect(parseAmount('١٬٢٣٤٫٥٦')).toBe(1234.56);
+    expect(parseAmount('۱۲۳۴.۵')).toBe(1234.5);
+    expect(parseAmount('१२३४.५०')).toBe(1234.5);
+    expect(parseAmount('１２３４．５６')).toBe(1234.56);
+    expect(parseAmount('\u200f−42.50')).toBe(-42.5);
+
+    setCurrency(eur);
+    expect(parseAmount('١٬٥٠٠')).toBe(1500);
+    expect(parseAmount('١٢٫٥٠')).toBe(12.5);
   });
 
   it('ignores symbols, reads blank as 0 and anything else as not a number', () => {
@@ -50,21 +95,44 @@ describe('parseAmount', () => {
     expect(parseAmount('-' + '9'.repeat(400))).toBeNaN();
   });
 
-  it('groups thousands only in threes, and never with the decimal separator', () => {
+  it('groups thousands only in threes for standard locales, and never with the decimal separator', () => {
     setCurrency(usd);
     expect(parseAmount('3,50')).toBe(3.5);
     expect(parseAmount('3,500')).toBe(3500);
     expect(parseAmount('1,234,567')).toBe(1234567);
     expect(parseAmount('.5')).toBe(0.5);
-    setCurrency(eur);
-    expect(parseAmount('1,500')).toBe(1.5);
-    expect(parseAmount('1.234.567')).toBe(1234567);
     setCurrency(jpy);
     expect(parseAmount('45.000')).toBe(45000);
     expect(parseAmount('45,000')).toBe(45000);
     expect(parseAmount('12.50')).toBeNaN();
     expect(parseAmount('12,5')).toBeNaN();
     expect(parseAmount('.5')).toBeNaN();
+  });
+});
+
+describe('parseDecimal & formatDecimal', () => {
+  it('parses fractional quantities and percentages even in 0-decimal currencies', () => {
+    setCurrency(jpy);
+    expect(parseDecimal('1.25')).toBe(1.25);
+    expect(parseDecimal('7.5')).toBe(7.5);
+    expect(parseDecimal('١٫٧٥')).toBe(1.75);
+
+    setCurrency(eur);
+    expect(parseDecimal('1,5')).toBe(1.5);
+    expect(parseDecimal('1.500')).toBe(1500);
+    expect(parseDecimal('-2.5', { allowNegative: false })).toBeNaN();
+    expect(parseDecimal('7,5', { decimalSeparator: ',', thousandSeparator: '.' })).toBe(7.5);
+  });
+
+  it('formats editable decimals using the shop separator without trailing zeros', () => {
+    setCurrency(usd);
+    expect(formatDecimal(3.5)).toBe('3.5');
+    expect(formatDecimal(1.23456, 3)).toBe('1.235');
+    expect(formatDecimal(-0)).toBe('0');
+    expect(formatDecimal(Number.NaN)).toBe('');
+
+    setCurrency(eur);
+    expect(formatDecimal(3.5)).toBe('3,5');
   });
 });
 
@@ -85,6 +153,21 @@ describe('quickCash', () => {
     setCurrency(jpy);
     expect(quickCash(1500)).toEqual([1500, 1600, 2000, 5000, 10000]);
     expect(quickCash(800)).toEqual([800, 1000, 5000, 10000]);
+    expect(quickCash(85000)).toEqual([85000, 86000, 90000]);
+  });
+
+  it('caps high-nominal quickCash steps at circulating banknotes for IDR, VND, and KRW', () => {
+    setCurrency(idr);
+    expect(quickCash(45_000_000)).toEqual([45_000_000]);
+    expect(quickCash(45_050_000)).toEqual([45_050_000, 45_100_000]);
+    expect(quickCash(185_000)).toEqual([185_000, 190_000, 200_000]);
+
+    setCurrency(vnd);
+    expect(quickCash(12_000_000)).toEqual([12_000_000]);
+    expect(quickCash(12_100_000)).toEqual([12_100_000, 12_500_000]);
+
+    setCurrency(krw);
+    expect(quickCash(1_230_000)).toEqual([1_230_000, 1_250_000]);
   });
 });
 

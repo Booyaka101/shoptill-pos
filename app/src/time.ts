@@ -19,19 +19,21 @@ function onShopClock(ts: number) {
   return { date: new Date((ts + offset) * 1000), timeZone: 'UTC' };
 }
 
+const shopLocale = () => boot.value?.bcp47 || undefined;
+
 export function shopTime(ts: number) {
   const { date, timeZone } = onShopClock(ts);
-  return date.toLocaleTimeString(undefined, { timeZone });
+  return date.toLocaleTimeString(shopLocale(), { timeZone });
 }
 
 export function shopDate(ts: number) {
   const { date, timeZone } = onShopClock(ts);
-  return date.toLocaleDateString(undefined, { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' });
+  return date.toLocaleDateString(shopLocale(), { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' });
 }
 
 export function shopDateTime(ts: number) {
   const { date, timeZone } = onShopClock(ts);
-  return date.toLocaleString(undefined, { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+  return date.toLocaleString(shopLocale(), { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
 }
 
 /** A report date, independent of the device's timezone and date format. */

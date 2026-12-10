@@ -77,10 +77,13 @@ final class App {
 		}
 
 		nocache_headers();
+		foreach ( Plugin::no_cache_headers() as $header => $value ) {
+			header( $header . ': ' . $value );
+		}
 		header( 'X-Content-Type-Options: nosniff' );
 		header( 'X-Robots-Tag: noindex, nofollow' );
 		header( 'X-Frame-Options: SAMEORIGIN' );
-		header( "Content-Security-Policy: frame-ancestors 'self'" );
+		header( 'Content-Security-Policy: ' . (string) apply_filters( 'shoptill_csp', "frame-ancestors 'self'" ) );
 
 		if ( 'sw.js' === $what ) {
 			header( 'Content-Type: application/javascript; charset=utf-8' );
@@ -132,11 +135,10 @@ final class App {
 				'<title>POS</title>'        => '<title>' . esc_html( self::shop_name() ) . ' POS</title>',
 			)
 		);
-		$html = str_replace(
-			'</head>',
-			'<script>window.SHOPTILL=' . wp_json_encode( $config, JSON_HEX_TAG | JSON_HEX_AMP ) . ';</script></head>', // phpcs:ignore WordPress.WP.EnqueuedResources.NonEnqueuedScript -- Standalone PWA shell served outside wp_head/wp_enqueue_scripts.
-			$html
-		);
+		$json   = wp_json_encode( $config, JSON_HEX_TAG | JSON_HEX_AMP );
+		$inject = '<script id="shoptill-config" type="application/json">' . $json . '</script>'
+			. '<script>window.SHOPTILL=' . $json . ';</script></head>'; // phpcs:ignore WordPress.WP.EnqueuedResources.NonEnqueuedScript -- Standalone PWA shell served outside wp_head/wp_enqueue_scripts.
+		$html   = str_replace( '</head>', $inject, $html );
 		echo $html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Serves the standalone pre-built PWA shell HTML with escaped config values.
 	}
 

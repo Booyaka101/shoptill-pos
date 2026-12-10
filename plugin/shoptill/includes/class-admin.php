@@ -61,6 +61,9 @@ final class Admin {
 		if ( 'yes' === $order->get_meta( Orders::META_OFFLINE ) ) {
 			echo esc_html__( 'Taken offline and synced later.', 'shoptill' );
 		}
+		if ( 'yes' === $order->get_meta( Orders::META_NEEDS_REVIEW ) ) {
+			echo '<br><strong>' . esc_html__( 'Needs manager review.', 'shoptill' ) . '</strong>';
+		}
 		echo '</p>';
 	}
 
@@ -72,11 +75,19 @@ final class Admin {
 				'description' => __( 'Keep this product off the POS. It still sells online.', 'shoptill' ),
 			)
 		);
+		woocommerce_wp_checkbox(
+			array(
+				'id'          => Catalog::META_VARIABLE_PRICE,
+				'label'       => __( 'Variable-price scale item', 'shoptill' ),
+				'description' => __( 'Allow price-embedded scale barcodes (such as 29...) to set this item\'s price at the till.', 'shoptill' ),
+			)
+		);
 	}
 
 	public static function save_product_field( \WC_Product $product ) {
 		// WooCommerce checked the nonce before this action runs.
 		$product->update_meta_data( Catalog::META_HIDDEN, isset( $_POST[ Catalog::META_HIDDEN ] ) ? 'yes' : 'no' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$product->update_meta_data( Catalog::META_VARIABLE_PRICE, isset( $_POST[ Catalog::META_VARIABLE_PRICE ] ) ? 'yes' : 'no' ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
 	}
 
 	public static function admin_bar( \WP_Admin_Bar $bar ) {

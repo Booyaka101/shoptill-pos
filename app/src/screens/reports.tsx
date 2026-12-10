@@ -181,7 +181,7 @@ function DrawerCount(props: { date: string; float: string; setFloat: (v: string)
       <button class="primary" disabled={entry.busy || !counted.trim()}>
         {entry.busy ? <Spinner /> : Number.isNaN(value) || !counted.trim() ? 'Close drawer' : `Close drawer with ${money(value)}`}
       </button>
-      {entry.error && <span class="error">{entry.error}</span>}
+      {entry.error && <span class="error" role="alert">{entry.error}</span>}
     </form>
   );
 }
@@ -211,7 +211,7 @@ function CashMoveForm({ date, onSaved }: { date: string; onSaved: () => void }) 
       <input inputMode="decimal" value={amount} onInput={(e) => setAmount(e.currentTarget.value)} placeholder="Amount" aria-label="Cash amount" required />
       <input value={reason} onInput={(e) => setReason(e.currentTarget.value)} placeholder="What for" aria-label="What the cash was for" required />
       <button disabled={entry.busy || !amount.trim() || !reason.trim()}>{entry.busy ? <Spinner /> : value > 0 ? `Record ${money(value)}` : 'Record'}</button>
-      {entry.error && <span class="error">{entry.error}</span>}
+      {entry.error && <span class="error" role="alert">{entry.error}</span>}
     </form>
   );
 }
@@ -291,7 +291,7 @@ export function Reports() {
           {unsent} sale{unsent === 1 ? '' : 's'} on this device {unsent === 1 ? "hasn't" : "haven't"} reached the shop yet, so {unsent === 1 ? "it isn't" : "they aren't"} in these numbers.
         </p>
       )}
-      {error && <p class="error">{error}</p>}
+      {error && <p class="error" role="alert">{error}</p>}
       {!data && !error && <Spinner />}
       {data && (
         <div class="report printable">

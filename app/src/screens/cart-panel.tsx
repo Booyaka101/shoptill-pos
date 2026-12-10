@@ -3,8 +3,8 @@ import { signal } from '@preact/signals';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, ApiError } from '../api';
 import { couponKey, effectiveDiscounts, emptyCart, totals, uid, wireLines, type Cart, type CartLine } from '../cart';
-import { db, getKv, setKv, type ParkedCart } from '../db';
-import { decimals, money, parseAmount } from '../money';
+import { db, getCustomItems, setCustomItems, setKv, type ParkedCart } from '../db';
+import { decimals, formatDecimal, money, parseAmount, parseDecimal } from '../money';
 import { room } from '../selling';
 import { boot, cart, cartTotals, checkingOut, notify, online, products } from '../state';
 import { phpRound } from '../totals';
@@ -16,16 +16,28 @@ import { ProductEditor } from './product-editor';
 const update = (fn: (c: Cart) => Cart) => (cart.value = fn(cart.value));
 
 function setLine(key: string, patch: Partial<CartLine> | null) {
-  update((c) => ({
-    ...c,
-    lines: patch === null ? c.lines.filter((l) => l.key !== key) : c.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)),
-  }));
+  update((c) => {
+    const lines = patch === null ? c.lines.filter((l) => l.key !== key) : c.lines.map((l) => (l.key === key ? { ...l, ...patch } : l));
+    if (lines.length === 0) {
+      return {
+        ...c,
+        lines,
+        cartDiscount: null,
+        coupons: [],
+        couponDiscounts: {},
+        customer: null,
+        fulfil: undefined,
+        taxExempt: undefined,
+      };
+    }
+    return { ...c, lines };
+  });
 }
 
 function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) {
-  const [qty, setQty] = useState(String(line.qty));
-  const [price, setPrice] = useState(String(line.price));
-  const [discount, setDiscount] = useState(line.discount ? String(line.discount) : '');
+  const [qty, setQty] = useState(formatDecimal(line.qty));
+  const [price, setPrice] = useState(formatDecimal(line.price));
+  const [discount, setDiscount] = useState(line.discount ? formatDecimal(line.discount) : '');
   const [percent, setPercent] = useState(false);
   const [editing, setEditing] = useState(false);
   const product = line.productId ? products.value.get(line.productId) : undefined;
@@ -33,12 +45,11 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
   // The line's total answers as the numbers are typed, not after Save. Blank fields keep
   // what was there, exactly as saving does; a mistype shows nothing rather than a guess.
   const preview = useMemo(() => {
-    const num = (s: string, fallback: number) => (s.trim() ? parseAmount(s) : fallback);
-    const q = num(qty, line.qty);
-    const p = num(price, line.price);
-    const raw = num(discount, 0);
+    const q = qty.trim() ? parseDecimal(qty) : line.qty;
+    const p = price.trim() ? parseAmount(price) : line.price;
+    const raw = discount.trim() ? (percent ? parseDecimal(discount) : parseAmount(discount)) : 0;
     if ([q, p, raw].some(Number.isNaN)) return null;
-    const whole = Math.max(0, Number.isInteger(line.qty) ? Math.floor(q) : q);
+    const whole = Math.max(0, phpRound(q, 3));
     const gross = Math.max(0, p) * whole;
     const d = Math.min(gross, percent ? (gross * Math.min(Math.max(raw, 0), 100)) / 100 : Math.max(raw, 0));
     return Math.max(0, gross - d);
@@ -48,21 +59,27 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
 
   // Removed with the sale still on screen: the line goes, and a moment of Undo puts it back where it was.
   const removeLine = () => {
-    const index = cart.value.lines.findIndex((l) => l.key === line.key);
+    const prev = cart.value;
+    const index = prev.lines.findIndex((l) => l.key === line.key);
     setLine(line.key, null);
     notify(`${line.name} removed.`, 'info', () => {
       if (cart.value.lines.some((l) => l.key === line.key)) return;
-      update((c) => ({ ...c, lines: [...c.lines.slice(0, index), line, ...c.lines.slice(index)] }));
+      if (cart.value.lines.length === 0) {
+        cart.value = { ...prev, note: cart.value.note || prev.note, notePrivate: cart.value.note ? cart.value.notePrivate : prev.notePrivate };
+      } else {
+        update((c) => ({ ...c, lines: [...c.lines.slice(0, index), line, ...c.lines.slice(index)] }));
+      }
     });
     onClose();
   };
 
   const save = () => {
-    const typed = [qty, price, discount].map(parseAmount);
-    if (typed.some(Number.isNaN)) return notify('That is not a number.', 'error');
+    const qParsed = parseDecimal(qty);
+    const pParsed = parseAmount(price);
+    const dParsed = percent ? parseDecimal(discount) : parseAmount(discount);
+    if ([qParsed, pParsed, dParsed].some(Number.isNaN)) return notify('That is not a number.', 'error');
     // Blank input keeps what was there rather than zeroing the line.
-    // A weighed line keeps its fraction of a kilo; whole lines stay whole.
-    let q = qty.trim() ? Math.max(0, Number.isInteger(line.qty) ? Math.floor(typed[0]) : typed[0]) : line.qty;
+    let q = qty.trim() ? Math.max(0, phpRound(qParsed, 3)) : line.qty;
     const most = product ? room(product, cart.value.lines, line.key) : Infinity;
     // Stock caps raising a line, never lowering it.
     if (q > line.qty && q > most) {
@@ -73,8 +90,8 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
       removeLine();
       return;
     }
-    const p = price.trim() ? Math.max(0, typed[1]) : line.price;
-    const raw = Math.max(0, typed[2]);
+    const p = price.trim() ? Math.max(0, pParsed) : line.price;
+    const raw = Math.max(0, dParsed);
     const gross = p * q;
     const d = Math.min(gross, percent ? (gross * Math.min(raw, 100)) / 100 : raw);
     setLine(line.key, { qty: q, price: p, discount: phpRound(d, decimals()) });
@@ -104,12 +121,12 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
           save();
         }}
       >
-        <label for="line-qty">
-          Quantity
-          <Stepper value={parseFloat(qty) || 0} onChange={(n) => setQty(String(n))} less="One fewer" more="One more">
+        <div class="field">
+          <label for="line-qty">Quantity</label>
+          <Stepper value={parseDecimal(qty) || 0} onChange={(n) => setQty(formatDecimal(n))} less="One fewer" more="One more">
             <input id="line-qty" aria-label="Quantity" inputMode="decimal" value={qty} onInput={(e) => setQty(e.currentTarget.value)} onFocus={(e) => e.currentTarget.select()} autofocus />
           </Stepper>
-        </label>
+        </div>
         {(boot.value?.may_change_prices ?? true) && (
           <label>
             Unit price{line.listPrice !== null && line.price !== line.listPrice && <span class="muted"> (list {money(line.listPrice)})</span>}
@@ -117,11 +134,11 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
           </label>
         )}
         {(boot.value?.may_change_prices ?? true) && (
-          <label>
-            Discount on this line
+          <div class="field">
+            <label for="line-discount">Discount on this line</label>
             <div class="inline">
-              <input inputMode="decimal" value={discount} onInput={(e) => setDiscount(e.currentTarget.value)} placeholder="0" />
-              <div class="toggle">
+              <input id="line-discount" inputMode="decimal" value={discount} onInput={(e) => setDiscount(e.currentTarget.value)} placeholder="0" />
+              <div class="toggle" role="group" aria-label="Discount type">
                 <button type="button" class={percent ? '' : 'active'} aria-pressed={!percent} onClick={() => setPercent(false)}>
                   {boot.value?.currency.symbol}
                 </button>
@@ -130,7 +147,7 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
                 </button>
               </div>
             </div>
-          </label>
+          </div>
         )}
         <p class="muted small" style="margin:0">
           Line total <strong class="num">{preview === null ? '—' : money(preview)}</strong>
@@ -153,31 +170,37 @@ function CustomItem({ onClose }: { onClose: () => void }) {
   const classes = boot.value?.tax.classes ?? { '': 'Standard' };
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
-  const [qty, setQty] = useState('1');
+  const [qty, setQty] = useState(formatDecimal(1));
   const [taxClass, setTaxClass] = useState('');
   const [again, setAgain] = useState<SavedCustom[]>([]);
   // The last few custom items, this device's own: the shop that sells the same
   // bespoke thing all day shouldn't keep typing it.
   useEffect(() => {
-    void getKv<SavedCustom[]>('customItems').then((list) => Array.isArray(list) && setAgain(list.slice(0, 8)));
+    void getCustomItems<SavedCustom>(boot.value?.user.id).then((list) => setAgain(list.slice(0, 8)));
   }, []);
   const remember = (c: SavedCustom) => {
     const list = [c, ...again.filter((x) => x.name.toLowerCase() !== c.name.toLowerCase() || x.price !== c.price)].slice(0, 8);
     setAgain(list);
-    void setKv('customItems', list);
+    void setCustomItems(list, boot.value?.user.id);
   };
   const put = (line: CartLine) => update((c) => ({ ...c, lines: [...c.lines, line] }));
+  const mayZero = boot.value?.caps?.change_prices ?? boot.value?.may_change_prices ?? true;
   const add = (e: Event) => {
     e.preventDefault();
     const p = parseAmount(price);
+    const q = qty.trim() ? parseDecimal(qty) : 1;
     if (!name.trim()) return;
-    if (!(p > 0)) return notify('Give the item a price.', 'error');
-    const item: SavedCustom = { name: name.trim(), price: p, qty: Math.max(1, Math.floor(Number(qty)) || 1), taxClass };
+    if (Number.isNaN(q) || q <= 0) return notify('That is not a number.', 'error');
+    if (Number.isNaN(p) || p < 0 || (!mayZero && p === 0)) {
+      return notify(!mayZero && p === 0 ? 'Only staff may add a zero-price custom item.' : 'Give the item a price.', 'error');
+    }
+    const item: SavedCustom = { name: name.trim(), price: p, qty: phpRound(q, 3), taxClass };
     put({ key: uid(), productId: null, name: item.name, sku: '', price: p, listPrice: null, qty: item.qty, taxable: true, taxClass, discount: 0, meta: '' });
     remember(item);
     onClose();
   };
   const addAgain = (c: SavedCustom) => {
+    if (!mayZero && c.price <= 0) return notify('Only staff may add a zero-price custom item.', 'error');
     put({ key: uid(), productId: null, name: c.name, sku: '', price: c.price, listPrice: null, qty: c.qty, taxable: true, taxClass: c.taxClass, discount: 0, meta: '' });
     remember(c);
     onClose();
@@ -205,7 +228,7 @@ function CustomItem({ onClose }: { onClose: () => void }) {
           </label>
           <label>
             Qty
-            <input inputMode="numeric" value={qty} onInput={(e) => setQty(e.currentTarget.value)} />
+            <input inputMode="decimal" value={qty} onInput={(e) => setQty(e.currentTarget.value)} />
           </label>
         </div>
         {boot.value?.tax.enabled && (
@@ -228,12 +251,13 @@ function CustomItem({ onClose }: { onClose: () => void }) {
 
 function CartDiscount({ onClose }: { onClose: () => void }) {
   const current = cart.value.cartDiscount;
-  const [value, setValue] = useState(current ? String(current.value) : '');
+  const [value, setValue] = useState(current ? formatDecimal(current.value) : '');
   const [type, setType] = useState<'percent' | 'fixed'>(current?.type ?? 'percent');
   const apply = (e: Event) => {
     e.preventDefault();
-    const v = Math.max(0, parseAmount(value));
-    if (Number.isNaN(v)) return notify('That is not a number.', 'error');
+    const raw = type === 'percent' ? parseDecimal(value) : parseAmount(value);
+    if (Number.isNaN(raw)) return notify('That is not a number.', 'error');
+    const v = Math.max(0, raw);
     update((c) => ({ ...c, cartDiscount: v ? { type, value: type === 'percent' ? Math.min(v, 100) : v } : null }));
     onClose();
   };
@@ -296,7 +320,7 @@ function CouponEntry({ onClose }: { onClose: () => void }) {
       <form class="form" onSubmit={apply}>
         <input value={code} onInput={(e) => setCode(e.currentTarget.value)} placeholder="Coupon code" autofocus aria-label="Coupon code" data-scan />
         {!online.value && <p class="muted">Coupons are checked with the shop, so they need a connection.</p>}
-        {error && <p class="error">{error}</p>}
+        {error && <p class="error" role="alert">{error}</p>}
         <button class="primary" disabled={busy || !online.value}>
           Apply coupon
         </button>
@@ -537,6 +561,7 @@ export function CartPanel() {
       <div class="cart-head">
         <button class="customer-button" onClick={() => setDialog('customer')}>
           {c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '+ Customer'}
+          {(c.taxExempt?.exempt || c.customer?.is_vat_exempt) && <span class="badge">Tax exempt</span>}
         </button>
         <button class="link" onClick={() => setDialog('parked')}>
           Parked{parkedCount.value ? ` (${parkedCount.value})` : ''}
@@ -573,8 +598,10 @@ export function CartPanel() {
       </ul>
 
       <div class="cart-tools">
-        <button onClick={() => setDialog('custom')}>Custom item</button>
-        <button onClick={() => setDialog('discount')} disabled={!c.lines.length || boot.value?.may_change_prices === false}>
+        <button onClick={() => setDialog('custom')} disabled={boot.value?.caps?.custom_items === false}>
+          Custom item
+        </button>
+        <button onClick={() => setDialog('discount')} disabled={!c.lines.length || (boot.value?.caps?.change_prices ?? boot.value?.may_change_prices) === false}>
           Discount
         </button>
         <button onClick={() => setDialog('coupon')} disabled={!c.lines.length}>
@@ -584,6 +611,21 @@ export function CartPanel() {
         <button onClick={() => setDialog('fulfil')} disabled={!c.lines.length}>
           {!c.fulfil ? 'Collect or deliver' : c.fulfil.how === 'collect' ? 'To collect' : 'To deliver'}
         </button>
+        {boot.value?.tax.enabled && (boot.value?.caps?.exempt_tax || !online.value || !!c.taxExempt?.exempt) && (
+          <button
+            class={c.taxExempt?.exempt ? 'active' : ''}
+            aria-pressed={!!c.taxExempt?.exempt}
+            onClick={() =>
+              update((x) => ({
+                ...x,
+                taxExempt: x.taxExempt?.exempt ? undefined : { exempt: true },
+              }))
+            }
+            disabled={!c.lines.length}
+          >
+            Tax exempt
+          </button>
+        )}
         <button onClick={parkCurrent} disabled={!c.lines.length}>
           Park
         </button>
@@ -598,7 +640,7 @@ export function CartPanel() {
               if (!cart.value.lines.length) cart.value = sale;
             });
           }}
-          disabled={!c.lines.length && !c.customer && !c.note && !c.cartDiscount && !c.coupons.length && !c.fulfil}
+          disabled={!c.lines.length && !c.customer && !c.note && !c.cartDiscount && !c.coupons.length && !c.fulfil && !c.taxExempt?.exempt}
         >
           Clear
         </button>
@@ -663,6 +705,9 @@ export function CartPanel() {
         </dl>
       )}
       {stale && <p class="warn small">Coupon amounts will be confirmed when the sale syncs.</p>}
+      {(c.taxExempt?.exempt || c.customer?.is_vat_exempt) && !boot.value?.caps?.exempt_tax && (
+        <p class="warn small">Tax exemption will be reviewed when the sale syncs.</p>
+      )}
       {c.note && (
         <p class="muted small">
           {c.notePrivate ? 'Staff note' : 'Note'}: {c.note}
@@ -725,7 +770,7 @@ function FulfilEditor({ onClose }: { onClose: () => void }) {
   const current = cart.value.fulfil;
   const [how, setHow] = useState(current?.how ?? 'collect');
   const [to, setTo] = useState(current?.how === 'deliver' ? current.to : shipToFor(cart.value.customer));
-  const [charge, setCharge] = useState(current?.how === 'deliver' && current.charge ? String(current.charge) : '');
+  const [charge, setCharge] = useState(current?.how === 'deliver' && current.charge ? formatDecimal(current.charge) : '');
   const field = (k: 'first_name' | 'last_name' | 'phone', title: string) => (
     <label>
       {title}

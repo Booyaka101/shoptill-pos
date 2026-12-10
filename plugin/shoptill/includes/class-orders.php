@@ -50,12 +50,22 @@ final class Orders {
 	 * Validate coupons against a cart and report how much each one takes off each line, without saving anything.
 	 */
 	public static function preview( array $payload ) {
-		$order = new WC_Order();
+		$cashier_id = self::cashier_id( $payload, $dummy_problems = array() );
+		$order      = new WC_Order();
 		$order->set_created_via( Plugin::SOURCE );
 		$order->set_prices_include_tax( wc_prices_include_tax() );
-		self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
+		$customer   = self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
+		$dummy_rev  = false;
+		$exempt     = self::resolve_tax_exempt( $payload, $customer, $cashier_id, false, $dummy_problems, $dummy_rev );
+		if ( is_wp_error( $exempt ) ) {
+			return $exempt;
+		}
+		$is_exempt = $exempt['exempt'];
+		if ( $is_exempt ) {
+			$order->update_meta_data( 'is_vat_exempt', 'yes' );
+		}
 
-		$items = self::build_items( isset( $payload['lines'] ) ? (array) $payload['lines'] : array() );
+		$items = self::build_items( isset( $payload['lines'] ) ? (array) $payload['lines'] : array(), false, $dummy_problems, $dummy_rev, $cashier_id );
 		if ( is_wp_error( $items ) ) {
 			return $items;
 		}
@@ -64,7 +74,11 @@ final class Orders {
 		foreach ( $items as $index => $item ) {
 			// WC_Discounts keys lines by item ID, so unsaved items need distinct placeholder IDs.
 			$item->set_id( $index + 1 );
-			$item->calculate_taxes( $location );
+			if ( $is_exempt ) {
+				$item->set_taxes( false );
+			} else {
+				$item->calculate_taxes( $location );
+			}
 			$order->add_item( $item );
 		}
 
@@ -103,7 +117,7 @@ final class Orders {
 		}
 
 		return array(
-			'coupons' => array_map(
+			'coupons'    => array_map(
 				static function ( $code ) use ( $by_coupon ) {
 					return array(
 						'code'     => $code,
@@ -112,7 +126,8 @@ final class Orders {
 				},
 				$coupons
 			),
-			'lines'   => $lines,
+			'lines'      => $lines,
+			'tax_exempt' => $is_exempt,
 		);
 	}
 
@@ -159,48 +174,92 @@ final class Orders {
 			return new WP_Error( 'shoptill_client_id', __( 'Missing or malformed client_id.', 'shoptill' ), array( 'status' => 400 ) );
 		}
 
-		// The lookup happens only once the lock is held: WP_Query caches results per request, so checking
-		// before as well would hide an order a racing request has just saved.
-		return self::locked(
-			'shoptill_' . md5( $client_id ),
+		return Locks::with_keys(
+			array( 'client_' . md5( $client_id ) ),
 			static function () use ( $client_id, $payload ) {
-				$existing = self::find_by_client_id( $client_id );
-				if ( $existing ) {
-					return $existing;
+				$row = self::find_idempotency( $client_id );
+				if ( $row && ! empty( $row['order_id'] ) ) {
+					$existing = wc_get_order( (int) $row['order_id'] );
+					if ( $existing instanceof WC_Order ) {
+						// A try that died after the order's first save left it pending without META_CLIENT_ID.
+						if ( $existing->has_status( 'pending' ) && ! $existing->get_meta( self::META_CLIENT_ID ) ) {
+							self::discard( $existing );
+						} else {
+							return $existing;
+						}
+					}
 				}
-				// A try that died after the order's first save left it pending with META_ATTEMPT and no META_CLIENT_ID.
-				$dead = self::find_by_client_id( $client_id, self::META_ATTEMPT );
-				if ( $dead && $dead->has_status( 'pending' ) && ! $dead->get_meta( self::META_CLIENT_ID ) ) {
-					self::discard( $dead );
-				}
+
+				self::record_idempotency( $client_id, 0, 'pending' );
+
 				$create = static function () use ( $client_id, $payload ) {
 					return self::create_unlocked( $client_id, $payload );
 				};
-				// Two tills selling the last unit, or a coupon's last use, must not both pass the check.
-				$contended = ! Settings::flag( 'allow_oversell', 'yes' ) || self::coupon_codes( $payload );
-				return $contended ? self::locked( 'shoptill_stock', $create ) : $create();
+
+				// Acquire deterministic per-SKU stock locks and per-coupon locks instead of one store-wide lock.
+				$resource_keys = array();
+				if ( ! Settings::flag( 'allow_oversell', 'yes' ) ) {
+					foreach ( isset( $payload['lines'] ) ? (array) $payload['lines'] : array() as $line ) {
+						if ( is_array( $line ) && ! empty( $line['product_id'] ) ) {
+							$product         = wc_get_product( (int) $line['product_id'] );
+							$stock_id        = $product
+								? ( $product->managing_stock() ? $product->get_stock_managed_by_id() : $product->get_id() )
+								: (int) $line['product_id'];
+							$resource_keys[] = 'stock_' . $stock_id;
+						}
+					}
+				}
+				foreach ( self::coupon_codes( $payload ) as $code ) {
+					$resource_keys[] = 'coupon_' . md5( strtolower( $code ) );
+				}
+
+				$result = $resource_keys ? Locks::with_keys( $resource_keys, $create ) : $create();
+				if ( is_wp_error( $result ) ) {
+					self::delete_idempotency( $client_id );
+				}
+				return $result;
 			}
 		);
 	}
 
 	/**
-	 * Run $fn holding a MySQL named lock. The lock belongs to the connection, so it is released even if PHP dies.
-	 * Anything read before the lock may be stale, so $fn loads what it needs itself.
+	 * Run $fn holding a table-backed lease lock on $name.
 	 */
 	public static function locked( $name, callable $fn, $busy = '' ) {
+		return Locks::with_keys( array( (string) $name ), $fn, $busy );
+	}
+
+	private static function find_idempotency( $client_id ) {
 		global $wpdb;
-		// Named locks are server-wide, and other sites may share the database server.
-		$name = substr( $wpdb->prefix . $name, 0, 64 );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory MySQL session lock.
-		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $name ) ) ) {
-			return new WP_Error( 'shoptill_in_progress', $busy ? $busy : __( 'Another till is saving this right now. Try again in a moment.', 'shoptill' ), array( 'status' => 409 ) );
-		}
-		try {
-			return $fn();
-		} finally {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory MySQL session lock.
-			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) );
-		}
+		$table = Schema::table( 'idempotency' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Primary-key lookup in custom idempotency table.
+		return $wpdb->get_row(
+			$wpdb->prepare( 'SELECT id_key, order_id, status FROM %i WHERE id_key = %s', $table, $client_id ),
+			ARRAY_A
+		);
+	}
+
+	private static function record_idempotency( $client_id, $order_id, $status ) {
+		global $wpdb;
+		$table = Schema::table( 'idempotency' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic idempotency claim/update in custom table.
+		$wpdb->query(
+			$wpdb->prepare(
+				'INSERT INTO %i (id_key, order_id, status, created_at) VALUES (%s, NULLIF(%d, 0), %s, %d) ON DUPLICATE KEY UPDATE order_id = VALUES(order_id), status = VALUES(status)',
+				$table,
+				$client_id,
+				(int) $order_id,
+				$status,
+				time()
+			)
+		);
+	}
+
+	private static function delete_idempotency( $client_id ) {
+		global $wpdb;
+		$table = Schema::table( 'idempotency' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Removes failed/refused idempotency claim.
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE id_key = %s', $table, $client_id ) );
 	}
 
 	/**
@@ -451,7 +510,7 @@ final class Orders {
 		if ( 'deliver' === $how ) {
 			$given = isset( $payload['ship_to'] ) && is_array( $payload['ship_to'] ) ? $payload['ship_to'] : array();
 			$to    = Rest::address_input( $given );
-			foreach ( array( 'first_name', 'last_name', 'phone' ) as $key ) {
+			foreach ( array( 'first_name', 'last_name', 'company', 'phone' ) as $key ) {
 				$to[ $key ] = sanitize_text_field( Plugin::text( $given[ $key ] ?? '' ) );
 			}
 			if ( '' === $to['address_1'] || '' === $to['city'] || ! isset( WC()->countries->get_shipping_countries()[ $to['country'] ] ) ) {
@@ -517,7 +576,8 @@ final class Orders {
 			return $payments;
 		}
 
-		$items = self::build_items( isset( $payload['lines'] ) ? (array) $payload['lines'] : array(), $offline, $problems, $needs_review );
+		$cashier_id = self::cashier_id( $payload, $problems );
+		$items      = self::build_items( isset( $payload['lines'] ) ? (array) $payload['lines'] : array(), $offline, $problems, $needs_review, $cashier_id );
 		if ( is_wp_error( $items ) ) {
 			return $items;
 		}
@@ -551,9 +611,23 @@ final class Orders {
 		$order->set_created_via( Plugin::SOURCE );
 		$order->set_prices_include_tax( wc_prices_include_tax() );
 		$order->set_currency( get_woocommerce_currency() );
-		self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
+		$customer = self::set_customer( $order, isset( $payload['customer_id'] ) ? (int) $payload['customer_id'] : 0 );
+		$exempt   = self::resolve_tax_exempt( $payload, $customer, $cashier_id, $offline, $problems, $needs_review );
+		if ( is_wp_error( $exempt ) ) {
+			return $exempt;
+		}
+		$is_exempt = $exempt['exempt'];
+		if ( $is_exempt ) {
+			$order->update_meta_data( 'is_vat_exempt', 'yes' );
+			if ( '' !== $exempt['reason'] ) {
+				$order->update_meta_data( '_shoptill_tax_exempt_reason', $exempt['reason'] );
+			}
+			if ( '' !== $exempt['certificate'] ) {
+				$order->update_meta_data( '_shoptill_tax_exempt_ref', $exempt['certificate'] );
+			}
+		}
 		$order->update_meta_data( self::META_REGISTER, $register );
-		$order->update_meta_data( self::META_CASHIER, self::cashier_id( $payload, $problems, $late ) );
+		$order->update_meta_data( self::META_CASHIER, $cashier_id );
 		// A note for staff only goes with the order's notes, off the receipt and the customer's emails.
 		$staff_note = ! empty( $payload['note_private'] ) && ! empty( $payload['note'] ) ? sanitize_textarea_field( Plugin::text( $payload['note'] ) ) : '';
 		if ( ! empty( $payload['note'] ) && ! $staff_note ) {
@@ -585,115 +659,131 @@ final class Orders {
 		}
 
 		if ( $charge ) {
-			$shipping = new \WC_Order_Item_Shipping();
+			$shipping           = new \WC_Order_Item_Shipping();
+			$shipping_tax_class = self::shipping_tax_class( $order );
 			$shipping->set_method_id( 'shoptill_delivery' );
 			$shipping->set_method_title( __( 'Delivery', 'shoptill' ) );
+			$shipping->update_meta_data( '_shoptill_shipping_tax_class', $shipping_tax_class );
+			if ( $is_exempt ) {
+				$shipping->set_tax_status( 'none' );
+			}
 			// In the shop's price terms, like a line's price; the tax is worked out below.
-			$shipping->set_total( self::exclude_tax( $charge, '' ) );
+			$shipping->set_total( self::exclude_tax( $charge, $shipping_tax_class, true ) );
 			$order->add_item( $shipping );
 		}
-		// Line taxes must exist before coupons: with tax-inclusive prices WC_Discounts works off subtotal + subtotal tax.
-		$order->calculate_totals( true );
+		$track_attempt = static function ( $new_order_id ) use ( $client_id ) {
+			self::record_idempotency( $client_id, (int) $new_order_id, 'attempt' );
+		};
+		add_action( 'woocommerce_new_order', $track_attempt, 5 );
+		try {
+			// Line taxes must exist before coupons: with tax-inclusive prices WC_Discounts works off subtotal + subtotal tax.
+			$order->calculate_totals( true );
 
-		foreach ( self::coupon_codes( $payload ) as $code ) {
-			$applied = $order->apply_coupon( $code );
-			if ( ! is_wp_error( $applied ) ) {
-				continue;
+			foreach ( self::coupon_codes( $payload ) as $code ) {
+				$applied = $order->apply_coupon( $code );
+				if ( ! is_wp_error( $applied ) ) {
+					continue;
+				}
+				if ( ! $offline ) {
+					self::discard( $order );
+					return new WP_Error( 'shoptill_coupon', wp_strip_all_tags( $applied->get_error_message() ), array( 'status' => 422, 'code' => $code ) );
+				}
+				/* translators: 1: coupon code, 2: reason */
+				$problems[] = sprintf( __( 'Coupon %1$s was not applied: %2$s', 'shoptill' ), $code, wp_strip_all_tags( $applied->get_error_message() ) );
 			}
-			if ( ! $offline ) {
-				self::discard( $order );
-				return new WP_Error( 'shoptill_coupon', wp_strip_all_tags( $applied->get_error_message() ), array( 'status' => 422, 'code' => $code ) );
+
+			self::apply_line_discounts( $order, $items, (array) $payload['lines'] );
+			$order->calculate_totals( true );
+			if ( ! $is_exempt ) {
+				self::keep_shelf_prices( $order );
 			}
-			/* translators: 1: coupon code, 2: reason */
-			$problems[] = sprintf( __( 'Coupon %1$s was not applied: %2$s', 'shoptill' ), $code, wp_strip_all_tags( $applied->get_error_message() ) );
-		}
+			self::keep_delivery_price( $order, $charge, $is_exempt );
 
-		self::apply_line_discounts( $order, $items, (array) $payload['lines'] );
-		$order->calculate_totals( true );
-		self::keep_shelf_prices( $order );
-		self::keep_delivery_price( $order, $charge );
-
-		$decimals  = wc_get_price_decimals();
-		$due       = (float) $order->get_total();
-		$shortfall = self::balance( $order, $payments );
-		$tolerance = self::tolerance( $order );
-		$pay_later = ! empty( $payload['pay_later'] ) && $order->get_customer_id() && Settings::flag( 'pay_later' );
-		$on_hold   = false;
-		// Coupons priced offline, or while the shop couldn't be asked, can come to something else by now. The
-		// customer paid what the till showed, so the difference is noted rather than the sale refused.
-		$drifted = self::coupon_codes( $payload ) && isset( $payload['expected_total'] ) && abs( self::number( $payload['expected_total'] ) - ( $due - $shortfall ) ) <= $tolerance;
-		$lenient = $offline || $drifted;
-		if ( $shortfall > $tolerance && $pay_later ) {
-			$on_hold = true;
-			/* translators: %s: amount */
-			$problems[] = sprintf( __( 'Sold on account: %s to pay later.', 'shoptill' ), wc_price( $shortfall ) );
-		} elseif ( $shortfall > $tolerance ) {
-			if ( ! $lenient ) {
-				self::discard( $order );
-				return new WP_Error(
-					'shoptill_underpaid',
+			$decimals  = wc_get_price_decimals();
+			$due       = (float) $order->get_total();
+			$shortfall = self::balance( $order, $payments );
+			$tolerance = self::tolerance( $order );
+			$pay_later = ! empty( $payload['pay_later'] ) && $order->get_customer_id() && Settings::flag( 'pay_later' );
+			$on_hold   = false;
+			// Coupons priced offline, or while the shop couldn't be asked, can come to something else by now. The
+			// customer paid what the till showed, so the difference is noted rather than the sale refused.
+			$drifted = self::coupon_codes( $payload ) && isset( $payload['expected_total'] ) && abs( self::number( $payload['expected_total'] ) - ( $due - $shortfall ) ) <= $tolerance;
+			$lenient = $offline || $drifted;
+			if ( $shortfall > $tolerance && $pay_later ) {
+				$on_hold = true;
+				/* translators: %s: amount */
+				$problems[] = sprintf( __( 'Sold on account: %s to pay later.', 'shoptill' ), wc_price( $shortfall ) );
+			} elseif ( $shortfall > $tolerance ) {
+				if ( ! $lenient ) {
+					self::discard( $order );
+					return new WP_Error(
+						'shoptill_underpaid',
+						/* translators: 1: payments, 2: order total */
+						sprintf( __( 'Payments (%1$s) do not cover the order total (%2$s).', 'shoptill' ), wc_format_decimal( $due - $shortfall, $decimals ), wc_format_decimal( $due, $decimals ) ),
+						array(
+							'status' => 422,
+							'total'  => $due,
+						)
+					);
+				}
+				$on_hold = true;
+				/* translators: %s: amount */
+				$problems[] = sprintf( __( 'Payments fall %s short of the total, so the order is on hold.', 'shoptill' ), wc_price( $shortfall ) );
+			} elseif ( -$shortfall > $tolerance ) {
+				if ( ! $lenient ) {
+					self::discard( $order );
 					/* translators: 1: payments, 2: order total */
-					sprintf( __( 'Payments (%1$s) do not cover the order total (%2$s).', 'shoptill' ), wc_format_decimal( $due - $shortfall, $decimals ), wc_format_decimal( $due, $decimals ) ),
-					array(
-						'status' => 422,
-						'total'  => $due,
-					)
+					return new WP_Error( 'shoptill_overpaid', sprintf( __( 'Payments (%1$s) come to more than the order total (%2$s).', 'shoptill' ), wc_format_decimal( $due - $shortfall, $decimals ), wc_format_decimal( $due, $decimals ) ), array( 'status' => 422 ) );
+				}
+				/* translators: %s: amount */
+				$problems[] = sprintf( __( 'Payments add up to %s more than the total.', 'shoptill' ), wc_price( -$shortfall ) );
+			}
+
+			if ( isset( $payload['expected_total'] ) && abs( self::number( $payload['expected_total'] ) - $due ) >= 0.5 * pow( 10, -$decimals ) ) {
+				$problems[] = sprintf(
+					/* translators: 1: total shown on the till, 2: total WooCommerce calculated */
+					__( 'The till showed a total of %1$s; WooCommerce calculated %2$s.', 'shoptill' ),
+					wc_price( self::number( $payload['expected_total'] ) ),
+					wc_price( $due )
 				);
 			}
-			$on_hold = true;
-			/* translators: %s: amount */
-			$problems[] = sprintf( __( 'Payments fall %s short of the total, so the order is on hold.', 'shoptill' ), wc_price( $shortfall ) );
-		} elseif ( -$shortfall > $tolerance ) {
-			if ( ! $lenient ) {
-				self::discard( $order );
-				/* translators: 1: payments, 2: order total */
-				return new WP_Error( 'shoptill_overpaid', sprintf( __( 'Payments (%1$s) come to more than the order total (%2$s).', 'shoptill' ), wc_format_decimal( $due - $shortfall, $decimals ), wc_format_decimal( $due, $decimals ) ), array( 'status' => 422 ) );
+			foreach ( $problems as $problem ) {
+				$order->add_order_note( $problem );
 			}
-			/* translators: %s: amount */
-			$problems[] = sprintf( __( 'Payments add up to %s more than the total.', 'shoptill' ), wc_price( -$shortfall ) );
-		}
+			if ( '' !== $staff_note ) {
+				self::staff_note( $order, $staff_note );
+			}
+			if ( $fulfil ) {
+				$order->update_meta_data( self::META_FULFIL, $fulfil[0] );
+				foreach ( $fulfil[1] as $key => $value ) {
+					$order->{"set_shipping_$key"}( $value );
+				}
+			}
 
-		if ( isset( $payload['expected_total'] ) && abs( self::number( $payload['expected_total'] ) - $due ) >= 0.5 * pow( 10, -$decimals ) ) {
-			$problems[] = sprintf(
-				/* translators: 1: total shown on the till, 2: total WooCommerce calculated */
-				__( 'The till showed a total of %1$s; WooCommerce calculated %2$s.', 'shoptill' ),
-				wc_price( self::number( $payload['expected_total'] ) ),
-				wc_price( $due )
+			self::set_payments( $order, $payments );
+			if ( $needs_review ) {
+				$on_hold = true;
+				$order->update_meta_data( self::META_NEEDS_REVIEW, 'yes' );
+			}
+			if ( ! $on_hold ) {
+				$order->set_date_paid( $created_at ? $created_at : time() );
+			}
+			// Saved with the status. The two order stores write them in opposite orders, which create() allows for.
+			$order->update_meta_data( self::META_CLIENT_ID, $client_id );
+			$order->set_status(
+				$on_hold ? 'on-hold' : self::paid_status( $order ),
+				/* translators: %s: register name */
+				sprintf( __( 'POS sale on %s.', 'shoptill' ), $register['name'] )
 			);
-		}
-		foreach ( $problems as $problem ) {
-			$order->add_order_note( $problem );
-		}
-		if ( '' !== $staff_note ) {
-			self::staff_note( $order, $staff_note );
-		}
-		if ( $fulfil ) {
-			$order->update_meta_data( self::META_FULFIL, $fulfil[0] );
-			foreach ( $fulfil[1] as $key => $value ) {
-				$order->{"set_shipping_$key"}( $value );
-			}
-		}
+			$order->save();
+			self::record_idempotency( $client_id, $order->get_id(), 'done' );
+			// The cost plugin's own stamping never sees a till order, which is created straight at its final status.
+			Costs::stamp_items( $order );
 
-		self::set_payments( $order, $payments );
-		if ( $needs_review ) {
-			$on_hold = true;
-			$order->update_meta_data( self::META_NEEDS_REVIEW, 'yes' );
+			return wc_get_order( $order->get_id() );
+		} finally {
+			remove_action( 'woocommerce_new_order', $track_attempt, 5 );
 		}
-		if ( ! $on_hold ) {
-			$order->set_date_paid( $created_at ? $created_at : time() );
-		}
-		// Saved with the status. The two order stores write them in opposite orders, which create() allows for.
-		$order->update_meta_data( self::META_CLIENT_ID, $client_id );
-		$order->set_status(
-			$on_hold ? 'on-hold' : self::paid_status( $order ),
-			/* translators: %s: register name */
-			sprintf( __( 'POS sale on %s.', 'shoptill' ), $register['name'] )
-		);
-		$order->save();
-		// The cost plugin's own stamping never sees a till order, which is created straight at its final status.
-		Costs::stamp_items( $order );
-
-		return wc_get_order( $order->get_id() );
 	}
 
 	/**
@@ -748,19 +838,33 @@ final class Orders {
 	 * necessarily the rate the till charged. A delivery charge is taxed like everything else at the
 	 * till: at the base rate for the standard class, from the price the shop's terms gave.
 	 */
-	private static function keep_delivery_price( WC_Order $order, $charge ) {
+	private static function keep_delivery_price( WC_Order $order, $charge, $is_exempt = false ) {
 		if ( ! $charge ) {
 			return;
 		}
+		$shipping_tax_class = self::shipping_tax_class( $order );
+		$rates              = WC_Tax::find_shipping_rates( self::base_location() + array( 'tax_class' => $shipping_tax_class ) );
+		$decimals           = wc_get_price_decimals();
+		$per_line           = 'yes' !== get_option( 'woocommerce_tax_round_at_subtotal' );
+
 		foreach ( $order->get_items( 'shipping' ) as $item ) {
 			if ( 'shoptill_delivery' !== $item->get_method_id() ) {
 				continue;
 			}
-			if ( wc_tax_enabled() ) {
-				$decimals = wc_get_price_decimals();
-				$per_line = 'yes' !== get_option( 'woocommerce_tax_round_at_subtotal' );
-				$rates    = WC_Tax::get_base_tax_rates( '' );
-				$tax      = WC_Tax::calc_tax( $charge, $rates, $order->get_prices_include_tax() );
+			if ( $is_exempt ) {
+				$item->set_tax_status( 'none' );
+				$item->set_taxes(
+					array(
+						'total'    => array(),
+						'subtotal' => array(),
+					)
+				);
+				$ex = wc_tax_enabled() && $order->get_prices_include_tax()
+					? $charge - array_sum( WC_Tax::calc_tax( $charge, $rates, true ) )
+					: $charge;
+				$item->set_total( $per_line ? round( $ex, $decimals ) : $ex );
+			} elseif ( wc_tax_enabled() ) {
+				$tax = WC_Tax::calc_tax( $charge, $rates, $order->get_prices_include_tax() );
 				if ( $per_line ) {
 					$tax = array_map( 'wc_round_tax_total', $tax );
 				}
@@ -770,8 +874,9 @@ final class Orders {
 						'subtotal' => $tax,
 					)
 				);
-				// With tax in the price, the charge is gross; without, it is what is charged.
-				$item->set_total( $order->get_prices_include_tax() ? round( $charge - array_sum( $tax ), $decimals ) : $charge );
+				// With tax in the price, the charge is gross; keep ex unrounded when rounding at subtotal.
+				$ex = $charge - array_sum( $tax );
+				$item->set_total( $order->get_prices_include_tax() ? ( $per_line ? round( $ex, $decimals ) : $ex ) : $charge );
 			} else {
 				$item->set_total( $charge );
 			}
@@ -792,12 +897,12 @@ final class Orders {
 	}
 
 	/**
-	 * A sale queued offline syncs under whoever is signed in by then, so the till says who rang it up.
+	 * Resolves the cashier who rang up the sale. Only managers may attribute an offline sync to another user.
 	 */
-	private static function cashier_id( array $payload, array &$problems, $late = false ) {
+	private static function cashier_id( array $payload, array &$problems ) {
 		$current = get_current_user_id();
 		$claimed = isset( $payload['cashier_id'] ) ? (int) $payload['cashier_id'] : 0;
-		if ( ! $claimed || $claimed === $current || ( ! $late && ! current_user_can( 'manage_woocommerce' ) ) ) {
+		if ( ! $claimed || $claimed === $current || ! current_user_can( 'manage_woocommerce' ) ) {
 			return $current;
 		}
 		$user = get_userdata( $claimed );
@@ -810,9 +915,25 @@ final class Orders {
 	}
 
 	/**
+	 * Whether the originating cashier may apply a per-sale tax exemption.
+	 *
+	 * @param int $user_id Originating cashier user ID.
+	 * @return bool
+	 */
+	public static function may_exempt_tax( $user_id ) {
+		$user = $user_id ? get_userdata( (int) $user_id ) : false;
+		if ( ! $user ) {
+			return false;
+		}
+		return user_can( $user, 'manage_woocommerce' )
+			|| user_can( $user, Plugin::CAP_EXEMPT )
+			|| (bool) apply_filters( 'shoptill_cashier_exempt_tax', false, (int) $user_id );
+	}
+
+	/**
 	 * @return WC_Order_Item_Product[]|WP_Error
 	 */
-	private static function build_items( array $lines, $offline = false, array &$problems = array(), &$needs_review = false ) {
+	private static function build_items( array $lines, $offline = false, array &$problems = array(), &$needs_review = false, $cashier_id = null ) {
 		if ( ! $lines ) {
 			return new WP_Error( 'shoptill_empty', __( 'The cart is empty.', 'shoptill' ), array( 'status' => 422 ) );
 		}
@@ -833,15 +954,19 @@ final class Orders {
 			}
 		}
 
-		$decimals    = wc_get_price_decimals();
-		$tax_classes = array_merge( array( '' ), WC_Tax::get_tax_class_slugs() );
-		$items       = array();
-		$stock_use   = array();
+		$decimals     = wc_get_price_decimals();
+		$tax_classes  = array_merge( array( '' ), WC_Tax::get_tax_class_slugs() );
+		$items        = array();
+		$stock_use    = array();
 		// Product id => [ name, units ] for products sold individually, across all lines of the sale.
-		$solo        = array();
+		$solo         = array();
+		$cashier_id   = null === $cashier_id ? get_current_user_id() : (int) $cashier_id;
+		$cashier_user = $cashier_id ? get_userdata( $cashier_id ) : false;
 
-		// Manual price changes are staff work unless the shop lets others make them.
-		$may_price = current_user_can( 'edit_products' ) || Settings::flag( 'cashier_prices' );
+		// Evaluate all item, price, and cost privileges against the originating cashier, never the syncing manager.
+		$may_price  = ( $cashier_user && user_can( $cashier_user, 'edit_products' ) ) || Settings::flag( 'cashier_prices' );
+		$may_custom = $may_price || Settings::flag( 'cashier_custom_items', 'yes' );
+		$may_costs  = Costs::active() && Costs::may_see( $cashier_id );
 		if ( ! $may_price ) {
 			foreach ( $lines as $priced ) {
 				if ( isset( $priced['discount'] ) && self::number( $priced['discount'] ) > 0 ) {
@@ -860,12 +985,13 @@ final class Orders {
 				return new WP_Error( 'shoptill_qty', __( 'Every line needs a quantity above zero.', 'shoptill' ), array( 'status' => 422 ) );
 			}
 
-			$item    = new WC_Order_Item_Product();
-			$untaxed = false;
+			$item        = new WC_Order_Item_Product();
+			$untaxed     = false;
+			$was_deleted = false;
 			$item->set_quantity( $qty );
 			// A cost the till froze when the sale was made, which only a staff catalogue ever carried.
 			// Freezing one is the same privilege as seeing one, so a cashier's till cannot move margins.
-			if ( Costs::active() && Costs::may_see() && array_key_exists( 'cost', $line ) ) {
+			if ( $may_costs && array_key_exists( 'cost', $line ) ) {
 				if ( '' !== $line['cost'] && ( ! is_numeric( $line['cost'] ) || $line['cost'] < 0 ) ) {
 					return new WP_Error( 'shoptill_cost', __( 'The cost must be a number, zero or more.', 'shoptill' ), array( 'status' => 422 ) );
 				}
@@ -883,7 +1009,8 @@ final class Orders {
 				}
 				if ( $gone ) {
 					// Sold before it was deleted: keep the line and its money as a custom item.
-					$product = null;
+					$product     = null;
+					$was_deleted = true;
 					/* translators: %d: product ID */
 					$line   += array( 'name' => sprintf( __( 'Product #%d', 'shoptill' ), (int) $line['product_id'] ) );
 					$untaxed = isset( $line['taxable'] ) && ! rest_sanitize_boolean( $line['taxable'] );
@@ -907,31 +1034,39 @@ final class Orders {
 
 				$shelf    = (float) $product->get_price();
 				$unit     = isset( $line['price'] ) ? max( 0, self::number( $line['price'] ) ) : $shelf;
-				$subtotal = wc_get_price_excluding_tax(
-					$product,
-					array(
-						'qty'   => $qty,
-						'price' => $unit,
-					)
-				);
+				$subtotal = $product->is_taxable()
+					? self::exclude_tax( $unit * $qty, $product->get_tax_class() )
+					: $unit * $qty;
 				$item->set_product( $product );
 				$diff     = isset( $line['price'] ) ? abs( self::number( $line['price'] ) - $shelf ) : 0.0;
 				$overrode = isset( $line['price'] ) && ( $diff > 0.5 * pow( 10, -$decimals ) || ( ! empty( $line['price_changed'] ) && $diff > 0 ) );
 				if ( $overrode ) {
-					if ( ! $may_price ) {
-						if ( ! $offline ) {
-							return new WP_Error( 'shoptill_price', __( 'Only staff may change item prices.', 'shoptill' ), array( 'status' => 422 ) );
+					$scan_code = isset( $line['scan_code'] ) ? Plugin::text( $line['scan_code'] ) : '';
+					if ( '' !== $scan_code && empty( $line['price_changed'] ) && Catalog::is_variable_price( $product ) && self::valid_scale_price( $product, $scan_code, $unit, $decimals ) ) {
+						$item->add_meta_data( '_shoptill_scale_code', sanitize_text_field( $scan_code ), true );
+					} else {
+						if ( ! $may_price ) {
+							if ( ! $offline ) {
+								return new WP_Error( 'shoptill_price', __( 'Only staff may change item prices.', 'shoptill' ), array( 'status' => 422 ) );
+							}
+							$needs_review = true;
+							$problems[]   = sprintf(
+								/* translators: %s: product name */
+								__( 'Needs manager review: %s was sold at a changed price by an account that may not change prices; the sale is kept on hold.', 'shoptill' ),
+								$product->get_name()
+							);
 						}
-						$needs_review = true;
-						$problems[]   = sprintf(
-							/* translators: %s: product name */
-							__( 'Needs manager review: %s was sold at a changed price by an account that may not change prices; the sale is kept on hold.', 'shoptill' ),
-							$product->get_name()
-						);
+						$item->add_meta_data( '_shoptill_price_override', wc_format_decimal( $unit ), true );
 					}
-					$item->add_meta_data( '_shoptill_price_override', wc_format_decimal( $unit ), true );
 				}
 			} else {
+				if ( ! $was_deleted && ! $may_custom ) {
+					if ( ! $offline ) {
+						return new WP_Error( 'shoptill_custom_item', __( 'Only staff may add custom items.', 'shoptill' ), array( 'status' => 422 ) );
+					}
+					$needs_review = true;
+					$problems[]   = __( 'Needs manager review: a custom item was added by an account that may not add custom items; the sale is kept on hold.', 'shoptill' );
+				}
 				$name      = isset( $line['name'] ) ? sanitize_text_field( $line['name'] ) : '';
 				$tax_class = isset( $line['tax_class'] ) ? sanitize_title( Plugin::text( $line['tax_class'] ) ) : '';
 				if ( $offline && '' !== $name && ! in_array( $tax_class, $tax_classes, true ) ) {
@@ -944,11 +1079,22 @@ final class Orders {
 				if ( '' === $name || ! in_array( $tax_class, $tax_classes, true ) ) {
 					return new WP_Error( 'shoptill_custom_item', __( 'Custom items need a name and a valid tax class.', 'shoptill' ), array( 'status' => 422 ) );
 				}
-				$unit     = isset( $line['price'] ) ? max( 0, self::number( $line['price'] ) ) : 0;
+				$unit = isset( $line['price'] ) ? max( 0, self::number( $line['price'] ) ) : 0;
+				if ( ! $was_deleted && $unit <= 0 && ! $may_price ) {
+					if ( ! $offline ) {
+						return new WP_Error( 'shoptill_price', __( 'Only staff may add zero-price custom items.', 'shoptill' ), array( 'status' => 422 ) );
+					}
+					$needs_review = true;
+					$problems[]   = __( 'Needs manager review: a zero-price custom item was sold by an account that may not change prices; the sale is kept on hold.', 'shoptill' );
+				}
 				$subtotal = $untaxed ? $unit * $qty : self::exclude_tax( $unit * $qty, $tax_class );
 				$item->set_name( $name );
-				// With no product behind it the line counts as taxable, and tax class '0' is how WooCommerce skips one.
-				$item->set_tax_class( $untaxed ? '0' : $tax_class );
+				if ( $untaxed ) {
+					$item->set_tax_status( 'none' );
+					$item->set_tax_class( '' );
+				} else {
+					$item->set_tax_class( $tax_class );
+				}
 			}
 
 			$item->set_subtotal( $subtotal );
@@ -1009,27 +1155,178 @@ final class Orders {
 	/**
 	 * Strip tax from an amount entered in the shop's price terms. Unrounded, like wc_get_price_excluding_tax().
 	 */
-	private static function exclude_tax( $amount, $tax_class ) {
+	private static function exclude_tax( $amount, $tax_class, $shipping = false ) {
 		if ( ! wc_tax_enabled() || ! wc_prices_include_tax() ) {
 			return $amount;
 		}
-		return $amount - array_sum( WC_Tax::calc_tax( $amount, WC_Tax::get_base_tax_rates( $tax_class ), true ) );
+		$rates = $shipping
+			? WC_Tax::find_shipping_rates( self::base_location() + array( 'tax_class' => $tax_class ) )
+			: WC_Tax::get_base_tax_rates( $tax_class );
+		return $amount - array_sum( WC_Tax::calc_tax( $amount, $rates, true ) );
+	}
+
+	/**
+	 * Resolves WooCommerce's shipping tax class for an order at the shop's base location.
+	 */
+	private static function shipping_tax_class( WC_Order $order ) {
+		$configured = (string) get_option( 'woocommerce_shipping_tax_class', 'inherit' );
+		if ( 'inherit' !== $configured ) {
+			return $configured;
+		}
+		$found = array();
+		foreach ( $order->get_items() as $item ) {
+			if ( 'taxable' === $item->get_tax_status() ) {
+				$found[] = $item->get_tax_class();
+			}
+		}
+		$found = array_values( array_unique( $found ) );
+		if ( ! $found ) {
+			return '';
+		}
+		$location = self::base_location();
+		if ( in_array( '', $found, true ) && WC_Tax::find_shipping_rates( $location + array( 'tax_class' => '' ) ) ) {
+			return '';
+		}
+		foreach ( array_merge( array( '' ), WC_Tax::get_tax_class_slugs() ) as $candidate ) {
+			if ( in_array( $candidate, $found, true ) && WC_Tax::find_shipping_rates( $location + array( 'tax_class' => $candidate ) ) ) {
+				return $candidate;
+			}
+		}
+		return $found[0];
+	}
+
+	/**
+	 * Resolves customer and per-sale tax exemption with capability checks.
+	 *
+	 * @return array{exempt: bool, reason: string, certificate: string}|WP_Error
+	 */
+	private static function resolve_tax_exempt( array $payload, $customer, $cashier_id, $offline, array &$problems, &$needs_review ) {
+		$customer_exempt = $customer instanceof \WC_Customer && $customer->get_is_vat_exempt();
+		$raw             = $payload['tax_exempt'] ?? null;
+		$requested       = null;
+		$reason          = '';
+		$certificate     = '';
+		if ( is_array( $raw ) ) {
+			$requested   = ! empty( $raw['exempt'] );
+			$reason      = sanitize_text_field( Plugin::text( $raw['reason'] ?? '' ) );
+			$certificate = sanitize_text_field( Plugin::text( $raw['certificate'] ?? '' ) );
+		} elseif ( null !== $raw ) {
+			$requested = rest_sanitize_boolean( $raw );
+		}
+
+		if ( true === $requested && ! $customer_exempt && ! self::may_exempt_tax( $cashier_id ) ) {
+			if ( ! $offline ) {
+				return new WP_Error( 'shoptill_tax_exempt', __( 'Only authorized staff may apply a per-sale tax exemption.', 'shoptill' ), array( 'status' => 403 ) );
+			}
+			$needs_review = true;
+			$problems[]   = __( 'Needs manager review: a tax exemption was applied offline by an account without tax-exempt permission; the sale is kept on hold.', 'shoptill' );
+		}
+
+		$exempt = null !== $requested ? $requested : $customer_exempt;
+		return array(
+			'exempt'      => (bool) $exempt,
+			'reason'      => $reason,
+			'certificate' => $certificate,
+		);
+	}
+
+	private static function valid_gs1_check_digit( $digits ) {
+		$len = strlen( $digits );
+		if ( $len < 8 || ! ctype_digit( $digits ) ) {
+			return false;
+		}
+		$sum = 0;
+		for ( $i = $len - 2; $i >= 0; --$i ) {
+			$weight = ( 0 === ( $len - 2 - $i ) % 2 ) ? 3 : 1;
+			$sum   += (int) $digits[ $i ] * $weight;
+		}
+		return ( 10 - ( $sum % 10 ) ) % 10 === (int) $digits[ $len - 1 ];
+	}
+
+	private static function valid_scale_price( \WC_Product $product, $scan_code, $unit_price, $decimals ) {
+		$code = preg_replace( '/\s+/', '', (string) $scan_code );
+		if ( ! preg_match( '/^\d{12,13}$/', $code ) || ! self::valid_gs1_check_digit( $code ) ) {
+			return false;
+		}
+		$default_rules = array(
+			array(
+				'prefixes'    => array( '29' ),
+				'format'      => 'ean13',
+				'pluStart'    => 2,
+				'pluLength'   => 5,
+				'valueStart'  => 7,
+				'valueLength' => 5,
+				'kind'        => 'price',
+				'divisor'     => pow( 10, $decimals ),
+			),
+		);
+		$rules = (array) apply_filters( 'shoptill_scale_barcode_rules', $default_rules, $decimals );
+		$sku   = strtolower( trim( (string) $product->get_sku() ) );
+		$gtin  = method_exists( $product, 'get_global_unique_id' ) ? trim( (string) $product->get_global_unique_id() ) : '';
+
+		foreach ( $rules as $rule ) {
+			if ( ! is_array( $rule ) || 'price' !== ( $rule['kind'] ?? '' ) ) {
+				continue;
+			}
+			$format = $rule['format'] ?? 'ean13';
+			if ( ( 'ean13' === $format && 13 !== strlen( $code ) ) || ( 'upca' === $format && 12 !== strlen( $code ) && 13 !== strlen( $code ) ) ) {
+				continue;
+			}
+			$matched_prefix = false;
+			foreach ( (array) ( $rule['prefixes'] ?? array() ) as $prefix ) {
+				if ( '' !== (string) $prefix && 0 === strpos( $code, (string) $prefix ) ) {
+					$matched_prefix = true;
+					break;
+				}
+			}
+			if ( ! $matched_prefix ) {
+				continue;
+			}
+			$plu_start = (int) ( $rule['pluStart'] ?? 2 );
+			$plu_len   = (int) ( $rule['pluLength'] ?? 5 );
+			$val_start = (int) ( $rule['valueStart'] ?? 7 );
+			$val_len   = (int) ( $rule['valueLength'] ?? 5 );
+			$divisor   = (float) ( $rule['divisor'] ?? pow( 10, $decimals ) );
+			if ( $divisor <= 0 || $val_start + $val_len >= strlen( $code ) ) {
+				continue;
+			}
+			$plu = substr( $code, $plu_start, $plu_len );
+			if ( '' !== $sku || '' !== $gtin ) {
+				$plu_norm   = ltrim( $plu, '0' );
+				$sku_match  = '' !== $sku && ( strtolower( $plu ) === $sku || ( '' !== $plu_norm && ltrim( $sku, '0' ) === $plu_norm ) );
+				$gtin_match = '' !== $gtin && ( $plu === $gtin || ( '' !== $plu_norm && ltrim( $gtin, '0' ) === $plu_norm ) || substr( $gtin, $plu_start, $plu_len ) === $plu );
+				if ( ! $sku_match && ! $gtin_match ) {
+					continue;
+				}
+			}
+			$embedded = (float) substr( $code, $val_start, $val_len ) / $divisor;
+			if ( $unit_price > 0 && abs( $embedded - $unit_price ) <= 0.5 * pow( 10, -$decimals ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static function set_customer( WC_Order $order, $customer_id ) {
 		if ( ! $customer_id ) {
-			return;
+			return null;
 		}
 		$customer = new \WC_Customer( $customer_id );
 		if ( ! $customer->get_id() || ! Rest::only_customer( get_userdata( $customer->get_id() ) ) ) {
-			return;
+			return null;
 		}
 		// Contact details only. Address fields would move the tax location away from the shop.
 		$order->set_customer_id( $customer->get_id() );
 		$order->set_billing_first_name( $customer->get_billing_first_name() ? $customer->get_billing_first_name() : $customer->get_first_name() );
 		$order->set_billing_last_name( $customer->get_billing_last_name() ? $customer->get_billing_last_name() : $customer->get_last_name() );
+		$order->set_billing_company( $customer->get_billing_company() );
 		$order->set_billing_email( $customer->get_billing_email() ? $customer->get_billing_email() : $customer->get_email() );
 		$order->set_billing_phone( $customer->get_billing_phone() );
+		$tax_id = (string) $customer->get_meta( Rest::tax_id_meta_key() );
+		if ( '' !== $tax_id ) {
+			$order->update_meta_data( Rest::tax_id_meta_key(), $tax_id );
+		}
+		return $customer;
 	}
 
 	private static function coupon_codes( array $payload ) {
@@ -1110,20 +1407,6 @@ final class Orders {
 				)
 			)
 		);
-	}
-
-	private static function find_by_client_id( $client_id, $key = self::META_CLIENT_ID ) {
-		// meta_key/meta_value rather than meta_query: the legacy posts store silently drops meta_query.
-		$orders = wc_get_orders(
-			array(
-				'limit'      => 1,
-				'type'       => 'shop_order',
-				'status'     => 'any',
-				'meta_key'   => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
-				'meta_value' => $client_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
-			)
-		);
-		return $orders ? $orders[0] : null;
 	}
 
 	public static function base_location() {

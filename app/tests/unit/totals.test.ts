@@ -165,6 +165,101 @@ describe('calculate', () => {
     expect(t.total).toBe(19.8);
     expect(t.displayDiscount).toBe(2.2);
   });
+
+  it('respects shipping_tax_class (inherit / zero-rate) and shipping_rates', () => {
+    const multiClass: TaxConfig = {
+      ...gst,
+      prices_include_tax: false,
+      rounding_mode: 'half_up',
+      classes: { '': 'Standard', 'reduced-rate': 'Reduced', 'zero-rate': 'Zero' },
+      rates: {
+        '': [{ id: 1, rate: 20, label: 'VAT', compound: false }],
+        'reduced-rate': [{ id: 2, rate: 5, label: 'Reduced VAT', compound: false }],
+        'zero-rate': [{ id: 3, rate: 0, label: 'Zero VAT', compound: false }],
+      },
+      shipping_tax_class: 'inherit',
+      shipping_rates: {
+        '': [{ id: 1, rate: 20, label: 'VAT', compound: false }],
+        'reduced-rate': [{ id: 2, rate: 5, label: 'Reduced VAT', compound: false }],
+        'zero-rate': [{ id: 3, rate: 0, label: 'Zero VAT', compound: false }],
+      },
+    };
+    // Inherit picks reduced-rate when only reduced-rate items are in the cart.
+    const inheritedReduced = calculate([line(100, 1, { taxClass: 'reduced-rate' })], multiClass, 10);
+    expect(inheritedReduced.shipping).toEqual({ display: 10, tax: 0.5 });
+    expect(inheritedReduced.total).toBe(115.5);
+
+    // Inherit prioritizes standard rate when both standard and reduced items are present.
+    const inheritedStd = calculate([line(100, 1, { taxClass: 'reduced-rate' }), line(10, 1)], multiClass, 10);
+    expect(inheritedStd.shipping).toEqual({ display: 10, tax: 2 });
+
+    // Explicit zero-rate shipping tax class produces zero shipping tax.
+    const zeroShip = calculate([line(100)], { ...multiClass, shipping_tax_class: 'zero-rate' }, 10);
+    expect(zeroShip.shipping).toEqual({ display: 10, tax: 0 });
+    expect(zeroShip.total).toBe(130);
+
+    // shipping_rates excluding shipping tax (tax_rate_shipping = 0) yields 0 shipping tax even when product lines are taxed.
+    const nonShippingRate = calculate(
+      [line(100)],
+      { ...multiClass, shipping_tax_class: '', shipping_rates: { '': [] } },
+      10,
+    );
+    expect(nonShippingRate.shipping).toEqual({ display: 10, tax: 0 });
+    expect(nonShippingRate.total).toBe(130);
+  });
+
+  it('strips base tax on tax_exempt sales without charging tax on items or delivery', () => {
+    const exCfg: TaxConfig = { ...gst, prices_include_tax: false, rounding_mode: 'half_up' };
+    const exExempt = calculate([line(100, 1, { discount: 10 })], exCfg, 5, true);
+    expect(exExempt.subtotal).toBe(100);
+    expect(exExempt.discount).toBe(10);
+    expect(exExempt.tax).toBe(0);
+    expect(exExempt.taxLines).toEqual([]);
+    expect(exExempt.taxBreakdown).toEqual([]);
+    expect(exExempt.shipping).toEqual({ display: 5, tax: 0 });
+    expect(exExempt.total).toBe(95);
+
+    const incExempt = calculate([line(11), line(5.5, 2)], gst, 5.5, true);
+    expect(incExempt.subtotal).toBe(20);
+    expect(incExempt.tax).toBe(0);
+    expect(incExempt.taxLines).toEqual([]);
+    expect(incExempt.shipping).toEqual({ display: 5, tax: 0 });
+    expect(incExempt.total).toBe(25);
+  });
+
+  it('keeps inclusive delivery 5.50 parity with round_at_subtotal across half-cent boundaries', () => {
+    const boundaryCfg: TaxConfig = {
+      ...gst,
+      prices_include_tax: true,
+      round_at_subtotal: true,
+      rounding_mode: 'half_up',
+      rates: { '': [{ id: 1, rate: 10.11011, label: 'Tax', compound: false }] },
+    };
+    const res = calculate([line(11)], boundaryCfg, 5.5);
+    expect(res.shipping).toEqual({ display: 5.5, tax: 0.51 });
+    expect(res.total).toBe(16.5);
+  });
+
+  it('preserves 0% rate buckets in taxLines and taxBreakdown', () => {
+    const zeroCfg: TaxConfig = {
+      ...gst,
+      prices_include_tax: false,
+      classes: { '': 'Standard', 'zero-rate': 'Zero' },
+      rates: {
+        '': [{ id: 1, rate: 10, label: 'GST', compound: false }],
+        'zero-rate': [{ id: 2, rate: 0, label: 'Zero GST', compound: false }],
+      },
+    };
+    const res = calculate([line(10), line(25, 1, { taxClass: 'zero-rate' })], zeroCfg);
+    expect(res.taxLines).toEqual([
+      { id: 1, label: 'GST', amount: 1 },
+      { id: 2, label: 'Zero GST', amount: 0 },
+    ]);
+    expect(res.taxBreakdown).toEqual([
+      { id: 1, label: 'GST', rate: 10, net: 10, tax: 1, gross: 11 },
+      { id: 2, label: 'Zero GST', rate: 0, net: 25, tax: 0, gross: 25 },
+    ]);
+  });
 });
 
 describe('distributeDiscount', () => {

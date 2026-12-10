@@ -33,12 +33,28 @@ final class Costs {
 	/**
 	 * Staff who may see costs and profit: anyone WooCommerce trusts to edit products, and anyone
 	 * the cost plugin itself allows, where it keeps its own list.
+	 *
+	 * @param int|null $user_id Originating user ID; defaults to the current user.
+	 * @return bool
 	 */
-	public static function may_see() {
-		if ( ! self::active() || ! current_user_can( 'edit_products' ) ) {
+	public static function may_see( $user_id = null ) {
+		$user_id = null === $user_id ? get_current_user_id() : (int) $user_id;
+		if ( ! self::active() || ! $user_id || ! user_can( $user_id, 'edit_products' ) ) {
 			return false;
 		}
-		return ! function_exists( 'wpfcogs_is_user_allowed' ) || wpfcogs_is_user_allowed();
+		if ( ! function_exists( 'wpfcogs_is_user_allowed' ) ) {
+			return true;
+		}
+		$current = get_current_user_id();
+		if ( $user_id === $current ) {
+			return (bool) wpfcogs_is_user_allowed();
+		}
+		wp_set_current_user( $user_id );
+		try {
+			return (bool) wpfcogs_is_user_allowed();
+		} finally {
+			wp_set_current_user( $current );
+		}
 	}
 
 	/**

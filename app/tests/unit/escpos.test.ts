@@ -132,4 +132,67 @@ describe('escposReceipt', () => {
     expect(out).toContain('less discount');
     expect(out).toContain('KD 0.004');
   });
+
+  it('uses width/2 columns for size(2, 1) TOTAL and falls back to size(1, 2) when too wide', () => {
+    const out80 = escposReceipt(base, { name: 'Shop', width: '80' });
+    const seq2x1 = [0x1d, 0x21, 0x10]; // size(2, 1)
+    const idx = out80.findIndex((_, i) => out80[i] === seq2x1[0] && out80[i + 1] === seq2x1[1] && out80[i + 2] === seq2x1[2]);
+    expect(idx).toBeGreaterThan(-1);
+    const afterSize = out80.slice(idx + 3);
+    const nl = afterSize.indexOf(0x0a);
+    // 80mm width is 42, so size(2, 1) TOTAL line must fit within Math.floor(42 / 2) = 21 bytes.
+    expect(nl).toBe(21);
+    expect(asText(afterSize.slice(0, nl))).toMatch(/^TOTAL\s+\$13\.40$/);
+
+    // 58mm with high-nominal IDR exceeds 16 columns in 2x1 -> falls back to size(1, 2) [0x1d, 0x21, 0x01] at 32 bytes.
+    setCurrency({ code: 'IDR', symbol: 'Rp', position: 'left', decimals: 0, decimal_separator: ',', thousand_separator: '.' });
+    const bigIdr: Receipt = {
+      ...base,
+      lines: [{ name: 'Item', qty: 1, unit: 50_000_000, total: 50_000_000, discount: 0, sku: '', meta: '' }],
+      subtotal: 50_000_000,
+      total: 50_000_000,
+      payments: [{ method: 'cash', label: 'Cash', amount: 50_000_000 }],
+    };
+    const out58 = escposReceipt(bigIdr, { name: 'Shop', width: '58' });
+    const seq1x2 = [0x1d, 0x21, 0x01]; // size(1, 2)
+    const idx1x2 = out58.findIndex((_, i) => out58[i] === seq1x2[0] && out58[i + 1] === seq1x2[1] && out58[i + 2] === seq1x2[2]);
+    expect(idx1x2).toBeGreaterThan(-1);
+    const totalLine = out58.slice(idx1x2 + 3, out58.indexOf(0x0a, idx1x2 + 3));
+    expect(totalLine).toHaveLength(32);
+  });
+
+  it('substitutes ISO currency codes for JPY/INR and transliterates extended Latin text', () => {
+    setCurrency({ code: 'JPY', symbol: '¥', position: 'left', decimals: 0, decimal_separator: '.', thousand_separator: ',' });
+    expect(asText(encodeText('¥1,500'))).toBe('JPY 1,500');
+
+    setCurrency({ code: 'INR', symbol: '₹', position: 'left', decimals: 2, decimal_separator: '.', thousand_separator: ',' });
+    expect(asText(encodeText('₹1,00,000.00'))).toBe('INR 1,00,000.00');
+
+    expect(asText(encodeText('Łódź İncir ğüşöç čř'))).toBe('Lodz Incir gusoc cr');
+  });
+
+  it('prints tax_number, header, phone, SKU, payment reference, taxExempt, and refunded amount', () => {
+    const receipt: Receipt = {
+      ...base,
+      refunded: 4.5,
+      taxExempt: true,
+      payments: [{ method: 'card', label: 'Card', amount: 13.4, reference: 'AUTH-991' }],
+    };
+    const out = asText(
+      escposReceipt(receipt, {
+        name: 'Shop',
+        phone: '+44 20 7946 0000',
+        header: 'VAT Registered Entity Ltd',
+        tax_number: 'GB123456789',
+        show_sku: true,
+      }),
+    );
+    expect(out).toContain('+44 20 7946 0000');
+    expect(out).toContain('VAT Registered Entity Ltd');
+    expect(out).toContain('Tax no. GB123456789');
+    expect(out).toContain('A-101');
+    expect(out).toContain('Tax exempt');
+    expect(out).toContain('Ref: AUTH-991');
+    expect(out).toMatch(/Refunded\s+-\$4\.50/);
+  });
 });

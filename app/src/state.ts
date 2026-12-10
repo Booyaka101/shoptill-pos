@@ -51,9 +51,10 @@ export const reserved = computed(() =>
 );
 
 /** Products the grid shows: simple products and variable parents, never bare variations. */
-export const catalogue = computed(() =>
-  [...products.value.values()].filter((p) => p.type !== 'variation').sort((a, b) => a.name.localeCompare(b.name)),
-);
+export const catalogue = computed(() => {
+  const collator = new Intl.Collator(boot.value?.bcp47 || undefined, { numeric: true, sensitivity: 'base' });
+  return [...products.value.values()].filter((p) => p.type !== 'variation').sort((a, b) => collator.compare(a.name, b.name));
+});
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 /** Says something briefly. An `undo` puts its action behind a link in the toast, and buys it a longer moment. */
