@@ -22,6 +22,8 @@ Runtime dependency notices are included in
 [THIRD-PARTY-NOTICES.txt](plugin/shoptill/THIRD-PARTY-NOTICES.txt) and ship with
 the plugin.
 
+> **Want a turnkey store setup pack?** Get the [ShopTill POS Setup Pack ($29)](https://boschwave8.gumroad.com/l/shoptill-pos-setup-pack): verified `shoptill-1.0.0.zip` release build, store-launch walkthrough, Windows/Android kiosk lockdown guide, and ESC/POS thermal printer setup checklist.
+
 1. Build the app: `cd app && npm ci && npm run build`. This writes to `plugin/shoptill/app`.
 2. Zip `plugin/shoptill` and upload it under Plugins, or copy it to `wp-content/plugins/`. On Windows, `powershell -NoProfile -ExecutionPolicy Bypass -File dev\zip.ps1` builds `shoptill.zip` with the forward-slash entry names WordPress's uploader needs. Then activate it. WooCommerce 8.0+ and WordPress 6.2+ are required. Both order storage modes work (HPOS and legacy posts).
 3. Go to WooCommerce > Settings > ShopTill and set up registers, payment methods, the receipt, and the order status for POS sales.
