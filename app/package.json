@@ -22,5 +22,8 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.0.2"
+  },
+  "overrides": {
+    "node-html-parser": "^9.0.22"
   }
 }
