@@ -79,7 +79,7 @@ Connect a USB thermal printer under Settings in the till (Chrome or Edge), and r
 
 = How much does it cost? =
 
-Nothing. This is the free core (including cost-of-goods tracking and ex-tax margin reporting). A pro add-on with direct card terminal integrations, LAN/cloud printing, fast multi-cashier PIN switching, customer-facing display, and priority support is planned.
+Nothing. This is the free core (including cost-of-goods tracking, ex-tax margin reporting, LAN printing, cashier PIN switching, and customer-facing display). A pro add-on with direct card terminal integrations, certified country-specific fiscalization adapters, multi-outlet management, and priority support is planned.
 
 = Does it cover EU fiscalization laws (TSE, NF525, RT, RKSV)? =
 
@@ -166,3 +166,10 @@ Fixes category crashes, login races, tip payments and receipts, and input valida
 
 = 0.10.0 =
 Refunds get an All-items button, repeating steppers, and honest notes about capped payouts; order times read like a counter reads them.
+
+== Screenshots ==
+
+1. Product grid with category filters, search, and active sale cart
+2. Checkout screen with cash and card payment options, quick-cash buttons, and keypad
+3. Till, kiosk mode, and offline sync settings
+4. Mobile layout with product grid and compact cart bar
