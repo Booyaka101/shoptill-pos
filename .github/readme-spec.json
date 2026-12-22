@@ -1,0 +1,67 @@
+{
+  "title": "ShopTill",
+  "repo_slug": "shoptill-pos",
+  "category": "WOOCOMMERCE / POS",
+  "meta_right": "v1.0.0 · PHP / PREACT · GPL-2.0",
+  "tagline": "Open-source WooCommerce point of sale with a WordPress plugin and offline-capable browser till.",
+  "schematic": "web",
+  "status": "ok",
+  "metrics": [
+    ["RELEASE", "v1.0.0"],
+    ["COMPATIBILITY", "WP 6.2+ · WC 8.0+"],
+    ["STORAGE", "7 custom DB tables"],
+    ["TRANSLATIONS", "291 .pot strings"]
+  ],
+  "buttons": [
+    {"label": "INSTALL", "primary": true},
+    {"label": "ARCHITECTURE"},
+    {"label": "RELEASE v1.0.0"}
+  ],
+  "pipeline": [
+    {
+      "title": "CATALOG",
+      "lines": ["IndexedDB 50k+ SKUs", "GTIN & delta sync"]
+    },
+    {
+      "title": "TILL PWA",
+      "lines": ["Preact offline cart", "Scan, tax & discounts"]
+    },
+    {
+      "title": "SYNC QUEUE",
+      "lines": ["Idempotent retry", "Multi-tab lock"],
+      "accent": true
+    },
+    {
+      "title": "WOO ORDERS",
+      "lines": ["HPOS & legacy", "Per-SKU lease locks"]
+    },
+    {
+      "title": "FISCAL SEAL",
+      "lines": ["SHA-256 ledger", "INV- & CN- sequences"]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "REPOSITORY FOOTPRINT · v1.0.0",
+    "rows": [
+      {"label": "PWA Source (app/src)", "pct": 0.94, "value": "47 TS/TSX modules", "tone": "accent"},
+      {"label": "Test Suites (Vitest/PW)", "pct": 0.52, "value": "26 test files (4 dirs)", "tone": "forest"},
+      {"label": "Plugin Core (includes/)", "pct": 0.42, "value": "21 PHP classes", "tone": "neutral"},
+      {"label": "Custom Tables & Drivers", "pct": 0.28, "value": "7 tables · 6 printers", "tone": "neutral"}
+    ]
+  },
+  "demo": {
+    "title": "shoptill-pos · sh",
+    "lines": [
+      {"kind": "cmd", "text": "cd app && npm ci && npm run build"},
+      {"kind": "out", "text": "tsc --noEmit && vite build -> plugin/shoptill/app"},
+      {"kind": "cmd", "text": "docker compose up -d"},
+      {"kind": "out", "text": "WordPress + WooCommerce dev stack on http://localhost:8088"},
+      {"kind": "cmd", "text": "npx vitest run tests/unit"},
+      {"kind": "ok", "text": "20 unit test files: totals, cart, money, stock, CSV"},
+      {"kind": "dim", "text": "CI: PHP 7.4/8.3/8.4, HPOS=no/yes, Plugin Check, Playwright"}
+    ]
+  },
+  "telemetry": {
+    "github_release": true
+  }
+}
