@@ -4,7 +4,7 @@ Tags: point of sale, pos, woocommerce, retail, offline
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -86,6 +86,12 @@ Nothing. This is the free core (including cost-of-goods tracking, ex-tax margin 
 No. ShopTill relies on WooCommerce's native tax engine and order records and is not a certified fiscal cash register under country-specific hardware or cryptographic signing mandates (such as German TSE/KassenSichV, French NF525, Italian RT, or Austrian RKSV).
 
 == Changelog ==
+
+= 1.0.1 =
+
+* Rebuild till bundle with Vite 8.4.1 and patch dev dependency advisories (`css-what` via `node-html-parser` override, `semver` 6.3.2 for GHSA-rfgr-cjwv-66j6).
+* Update `@types/node` and `@playwright/test` and bump CI GitHub Actions to v7.
+* Align FAQ and screenshots section in `readme.txt` with WordPress.org guidelines.
 
 = 1.0.0 =
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 (2026-12-27)
+
+- Rebuilt till bundle with Vite 8.4.1 (#12).
+- Patched dev dependency security advisories: `node-html-parser` override for `css-what` (#13) and `semver` 6.3.2 for GHSA-rfgr-cjwv-66j6 (#14).
+- Updated `@types/node` (#20), `@playwright/test` (#18), and CI GitHub Actions to v7 (#2, #3, #4).
+- Aligned WordPress.org `readme.txt` FAQ and screenshots (#15) and upgraded `README.md` to the Booyaka Instrument kit (#16).
+
 ## 1.0.0 (2026-12-10)
 
 - Database architecture and 50k SKU scale: add seven custom tables (`wp_shoptill_locks`, `wp_shoptill_idempotency`, `wp_shoptill_sequences`, `wp_shoptill_fiscal_ledger`, `wp_shoptill_shifts`, `wp_shoptill_tombstones`, `wp_shoptill_stock_log`), replace global `shoptill_stock` locking with deterministic per-SKU/coupon lease locks, add cursor-resumable `per_page=500` catalog sync, `/stock?since=` and `/catalog/tombstones?since=` delta endpoints with ETag/304 support, indexed `wc_customer_lookup` search, virtualized Sell grid (`ResizeObserver`), `O(1)` GTIN/SKU indexes, decoupled live `stockById` overlay, quick product creation (`POST /products`), and `GET /orders/pack-counts`.
