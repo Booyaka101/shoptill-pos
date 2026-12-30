@@ -145,30 +145,46 @@ final class Costs {
 	}
 
 	/**
-	 * Reads a product's nullable unit cost from WooCommerce native COGS, handling variation
-	 * inheritance and additive mode without collapsing unset costs to 0.0.
+	 * Reads a product's own native COGS value, preserving an explicit 0.0 that WC_Product collapses
+	 * to null on non-variations when load_cogs_data() calls set_props().
 	 */
-	private static function native_product_cost( WC_Product $product ) {
+	private static function native_own_cogs_value( WC_Product $product ) {
 		if ( ! method_exists( $product, 'get_cogs_value' ) ) {
 			return null;
 		}
 		$own = $product->get_cogs_value();
+		if ( null !== $own ) {
+			return (float) $own;
+		}
+		$raw = get_post_meta( $product->get_id(), '_cogs_total_value', true );
+		if ( '' !== $raw && is_numeric( $raw ) ) {
+			return (float) $raw;
+		}
+		return null;
+	}
+
+	/**
+	 * Reads a product's nullable unit cost from WooCommerce native COGS, handling variation
+	 * inheritance and additive mode without collapsing unset costs to 0.0.
+	 */
+	private static function native_product_cost( WC_Product $product ) {
+		$own = self::native_own_cogs_value( $product );
 		if ( $product->is_type( 'variation' ) && $product->get_parent_id() ) {
 			$additive = method_exists( $product, 'get_cogs_value_is_additive' ) && $product->get_cogs_value_is_additive();
 			if ( ! $additive && null !== $own ) {
-				return (float) $own;
+				return $own;
 			}
 			$parent     = wc_get_product( $product->get_parent_id() );
-			$parent_val = ( $parent && method_exists( $parent, 'get_cogs_value' ) ) ? $parent->get_cogs_value() : null;
+			$parent_val = $parent instanceof WC_Product ? self::native_own_cogs_value( $parent ) : null;
 			if ( $additive ) {
 				if ( null === $own && null === $parent_val ) {
 					return null;
 				}
-				return (float) ( null === $parent_val ? 0.0 : $parent_val ) + (float) ( null === $own ? 0.0 : $own );
+				return ( null === $parent_val ? 0.0 : $parent_val ) + ( null === $own ? 0.0 : $own );
 			}
-			return null === $parent_val ? null : (float) $parent_val;
+			return $parent_val;
 		}
-		return null === $own ? null : (float) $own;
+		return $own;
 	}
 
 	/**
@@ -341,15 +357,14 @@ final class Costs {
 				if ( ! $item instanceof WC_Order_Item_Product ) {
 					continue;
 				}
-				$need_plugin = $plugin_on && null === self::plugin_item_cost( $item );
-				$need_native = $native_on && null === self::stored_unit_cost( $item );
+				$existing_plugin = $plugin_on ? self::plugin_item_cost( $item ) : null;
+				$existing_unit   = $native_on ? self::stored_unit_cost( $item ) : null;
+				$need_plugin     = $plugin_on && null === $existing_plugin;
+				$need_native     = $native_on && null === $existing_unit;
 				if ( ! $need_plugin && ! $need_native ) {
 					continue;
 				}
-				$cost = self::plugin_item_cost( $item );
-				if ( null === $cost ) {
-					$cost = self::stored_unit_cost( $item );
-				}
+				$cost = null !== $existing_plugin ? $existing_plugin : $existing_unit;
 				if ( null === $cost ) {
 					$product = $item->get_product();
 					if ( $product ) {

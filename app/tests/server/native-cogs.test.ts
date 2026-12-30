@@ -198,7 +198,12 @@ describe.skipIf(!url || !token || !adminToken)('WooCommerce native COGS core sup
     const zeroRes = await call(`products/${zeroCostId}`, { cost: '0' }, adminToken!);
     expect(zeroRes.status).toBe(200);
     expect(zeroRes.json.cost).toBe(0);
-    expect(wp('eval', `$v = wc_get_product(${zeroCostId})->get_cogs_value(); echo null === $v ? 'NULL' : (string) $v;`).toString().trim()).toBe('0');
+    expect(wp('eval', `echo get_post_meta(${zeroCostId}, '_cogs_total_value', true);`).toString().trim()).toBe('0');
+    expect((await fetchProduct(zeroCostId)).cost).toBe(0);
+
+    // Clearing an explicit 0 cost removes _cogs_total_value and returns null.
+    expect((await call(`products/${zeroCostId}`, { cost: '' }, adminToken!)).json.cost).toBeNull();
+    expect(wp('eval', `echo metadata_exists('post', ${zeroCostId}, '_cogs_total_value') ? 'YES' : 'NO';`).toString().trim()).toBe('NO');
 
     // Empty string clears native COGS back to null.
     const clearRes = await call(`products/${simpleId}`, { cost: '' }, adminToken!);
@@ -221,8 +226,9 @@ describe.skipIf(!url || !token || !adminToken)('WooCommerce native COGS core sup
     // Uncosted parent + uncosted variation -> null.
     expect((await fetchProduct(varInheritId)).cost).toBeNull();
 
-    // Parent cost 10.00 -> uncosted variation inherits 10.00.
-    expect((await call(`products/${variableId}`, { cost: '10.00' }, adminToken!)).json.cost).toBe(10);
+    // Parent cost 10.00 (set in WooCommerce on the variable parent) -> uncosted variation inherits 10.00.
+    wp('eval', `$p = wc_get_product(${variableId}); $p->set_cogs_value(10.0); $p->save();`);
+    expect((await fetchProduct(variableId)).cost).toBe(10);
     expect((await fetchProduct(varInheritId)).cost).toBe(10);
 
     // Variation with explicit 0.00 (non-additive) overrides parent 10.00 with 0.
@@ -230,6 +236,7 @@ describe.skipIf(!url || !token || !adminToken)('WooCommerce native COGS core sup
     expect(zeroOverride.status).toBe(200);
     expect(zeroOverride.json.cost).toBe(0);
     expect((await fetchProduct(varZeroId)).cost).toBe(0);
+    expect(wp('eval', `$v = wc_get_product(${varZeroId})->get_cogs_value(); echo null === $v ? 'NULL' : (string) $v;`).toString().trim()).toBe('0');
 
     // Clearing variation cost restores parent inheritance.
     expect((await call(`products/${varZeroId}`, { cost: '' }, adminToken!)).json.cost).toBe(10);
@@ -243,7 +250,8 @@ describe.skipIf(!url || !token || !adminToken)('WooCommerce native COGS core sup
     expect((await fetchProduct(varAddId)).cost).toBe(10);
 
     // Additive variation with unset parent AND unset own cost returns null (uncosted).
-    expect((await call(`products/${variableId}`, { cost: '' }, adminToken!)).json.cost).toBeNull();
+    wp('eval', `$p = wc_get_product(${variableId}); $p->set_cogs_value(null); $p->save();`);
+    expect((await fetchProduct(variableId)).cost).toBeNull();
     expect((await fetchProduct(varAddId)).cost).toBeNull();
 
     // Additive variation with unset parent and own cost 2.50 returns 2.50.
