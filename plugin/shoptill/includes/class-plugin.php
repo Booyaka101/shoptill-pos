@@ -14,6 +14,7 @@ final class Plugin {
 		Schema::ensure();
 		Settings::init();
 		Catalog::init();
+		Costs::init();
 		Rest::init();
 		App::init();
 		Admin::init();
