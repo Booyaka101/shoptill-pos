@@ -4,7 +4,7 @@ Tags: point of sale, pos, woocommerce, retail, offline
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,7 +24,7 @@ ShopTill is a till for shops that already run on WooCommerce. Every sale is a no
 * Refunds by item or amount (the whole order in one tap), with web orders paid off at the till and sales on account
 * Collect or deliver later, with delivery charges taxed like the sale
 * Tips on the charge screen as preset percentages
-* End-of-day report per register: takings by method, tax, discounts, refunds, expected cash, cost of goods and profit (with a cost-of-goods plugin active)
+* End-of-day report per register: takings by method, tax, discounts, refunds, expected cash, cost of goods and profit (with WooCommerce native Cost of Goods Sold or a cost-of-goods plugin active)
 * Drawer count at close, cash paid in and out
 * Cashiers see the takings; managers see the margins
 * A kiosk mode for a device that boots into the till and nothing else
@@ -37,7 +37,7 @@ ShopTill is a till for shops that already run on WooCommerce. Every sale is a no
 
 * Every sale is a WooCommerce order (`created_via = shoptill`), on both order storage modes (HPOS and legacy)
 * Prices, stock and costs editable from the till by staff who may edit products
-* Costs read from and written to "Cost of Goods for WooCommerce" (WPFactory) or "WooCommerce Cost of Goods" (SkyVerge), frozen at sale time for late-syncing sales
+* Costs read from and written to WooCommerce native Cost of Goods Sold (COGS), "Cost of Goods for WooCommerce" (WPFactory), or "WooCommerce Cost of Goods" (SkyVerge), frozen at sale time for late-syncing sales and partial refunds
 * The API is scoped: a till's token works for the ShopTill API only, not the rest of WordPress
 * Multi-transport receipt printing (WebUSB, WebSerial, WebBluetooth, Epson ePOS, Star WebPRNT, LocalBridge) with 1bpp GS v 0 raster rendering for CJK/RTL scripts, ESC/POS QR codes (`GS ( k`), and per-rate VAT/GST breakdown tables.
 * Translatable end to end (including all PWA strings via WordPress `shoptill_pwa_messages`), full RTL CSS layout support, locale decimal parsing, 0- and 3-decimal currencies, and configurable scale barcodes.
@@ -86,6 +86,12 @@ Nothing. This is the free core (including cost-of-goods tracking, ex-tax margin 
 No. ShopTill relies on WooCommerce's native tax engine and order records and is not a certified fiscal cash register under country-specific hardware or cryptographic signing mandates (such as German TSE/KassenSichV, French NF525, Italian RT, or Austrian RKSV).
 
 == Changelog ==
+
+= 1.1.0 =
+
+* Add native WooCommerce Cost of Goods Sold (COGS) core support alongside WPFactory and SkyVerge cost plugins, with no third-party cost plugin required.
+* Read and write product and variation costs via WooCommerce's native COGS APIs (handling variation inheritance, additive mode, explicit zero costs vs uncosted products, and preserving atomic stock edits).
+* Convert accurately between ShopTill's per-unit costs and WooCommerce native per-line `_cogs_value` totals, keeping frozen historical costs intact across late offline syncs, catalog cost edits, partial refunds, and sealed fiscal orders.
 
 = 1.0.1 =
 
@@ -160,6 +166,9 @@ No. ShopTill relies on WooCommerce's native tax engine and order records and is 
 * First public release: catalogue, selling, payments, receipts, refunds, offline queue, reports with drawer counts, kiosk mode.
 
 == Upgrade Notice ==
+
+= 1.1.0 =
+Adds built-in support for WooCommerce native Cost of Goods Sold (COGS) for till cost editing, offline cost freezing, and staff profit reporting without requiring a third-party cost plugin.
 
 = 1.0.0 =
 Major global flagship release adding custom database tables for locks, idempotency, shifts, fiscal ledger chains, and delta sync, plus multi-transport raster printing, full i18n/RTL, exchanges, split refunds, PIN switching, and payment extension contracts.

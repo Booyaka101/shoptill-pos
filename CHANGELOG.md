@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 (2026-12-30)
+
+- Add native WooCommerce Cost of Goods Sold (COGS) core support (`CostOfGoodsSoldController::feature_is_enabled()` / `woocommerce_feature_cost_of_goods_sold_enabled`) alongside WPFactory and SkyVerge cost plugins (#22).
+- Read and write simple, variable, and variation costs via WooCommerce's native COGS APIs (`get_cogs_value()`, `get_cogs_value_is_additive()`, `set_cogs_value()`), keeping uncosted products `null`, explicit `0` costs `0.0`, variation inheritance and additive costs accurate, and atomic stock updates intact.
+- Convert cleanly between per-unit costs and WooCommerce's per-line `_cogs_value` order-item totals (`_shoptill_cogs_unit_cost` + `woocommerce_calculated_order_item_cogs_value`), keeping offline frozen costs, partial refunds after catalog cost changes, sealed fiscal saves, and staff daily profit reports in parity with WooCommerce order COGS totals.
+- Keep WPFactory/SkyVerge precedence and dual-write synchronization when native COGS is enabled alongside a third-party cost plugin, and expand CI server integration tests on both legacy and HPOS stores.
+
 ## 1.0.1 (2026-12-27)
 
 - Rebuilt till bundle with Vite 8.4.1 (#12).
