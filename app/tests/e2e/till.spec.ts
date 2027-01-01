@@ -1226,18 +1226,23 @@ test('a reprint from order history says it is a copy, and a gift receipt leaves 
   await page.getByLabel('Search orders').fill(orderNumber);
   await page.getByRole('button', { name: new RegExp(`#${orderNumber}`) }).click();
   await page.evaluate(() => {
-    const w = window as unknown as { prints: boolean[] };
+    const w = window as unknown as { prints: boolean[]; texts: string[] };
     w.prints = [];
+    w.texts = [];
     window.print = () => {
       w.prints.push(document.documentElement.classList.contains('printing-receipt'));
+      w.texts.push(document.querySelector('#print-root .receipt')?.textContent ?? '');
       dispatchEvent(new Event('afterprint'));
     };
   });
   await modal(page).getByRole('button', { name: 'Reprint' }).dblclick();
   await expect.poll(() => page.evaluate(() => (window as unknown as { prints: boolean[] }).prints)).toEqual([true]);
+  expect(await page.evaluate(() => (window as unknown as { texts: string[] }).texts[0])).toContain('Copy #1');
+  // Clear the 500ms double-click guard before the deliberate second reprint.
+  await page.waitForTimeout(650);
   await page.evaluate(() => (window.print = () => {}));
   await modal(page).getByRole('button', { name: 'Reprint' }).click();
-  await expect(page.locator('#print-root .receipt')).toContainText('Copy');
+  await expect(page.locator('#print-root .receipt')).toContainText('Copy #2');
   const total = page.locator('#print-root .receipt .total');
   await expect(total).toHaveCount(1);
   await page.evaluate(() => dispatchEvent(new Event('afterprint')));
@@ -1246,6 +1251,8 @@ test('a reprint from order history says it is a copy, and a gift receipt leaves 
   await expect(gift).toContainText('Gift receipt');
   await expect(gift).toContainText('Flat white');
   await expect(gift).not.toContainText('$');
+  await expect(gift).not.toContainText('Fiscal doc');
+  await expect(gift.locator('.receipt-qr')).toHaveCount(0);
   await expect(total).toHaveCount(0);
 });
 
@@ -1549,4 +1556,44 @@ test('opens, moves cash, and closes a register shift, and switches cashier by PI
   } finally {
     wp('eval', "$u = get_user_by('login', 'cashier'); if ($u) { delete_user_meta($u->ID, '_shoptill_pin_hash'); } global $wpdb; $t = $wpdb->prefix . 'shoptill_shifts'; if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)) === $t) { $wpdb->query($wpdb->prepare(\"UPDATE {$t} SET status = 'closed', closed_at = %d WHERE register_id = %s AND status = 'open'\", time(), 'main')); }");
   }
+});
+
+test('connects and resumes LAN printer endpoints, disconnects on switch, and preserves query params for customer display', async ({ page }) => {
+  await signIn(page, 'admin', 'admin');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const transport = page.getByLabel('Printer connection');
+
+  await transport.selectOption('bridge');
+  await expect(page.getByLabel('Printer address / endpoint')).toHaveAttribute('placeholder', 'http://127.0.0.1:9191/print');
+
+  await transport.selectOption('epos');
+  await page.getByLabel('Printer address / endpoint').fill('192.168.1.50');
+  await page.getByRole('button', { name: 'Connect printer' }).click();
+  await expect(page.locator('main.settings')).toContainText('Epson ePOS (192.168.1.50)');
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.locator('main.settings')).toContainText('Epson ePOS (192.168.1.50)', { timeout: 10_000 });
+
+  await page.getByLabel('Printer connection').selectOption('bridge');
+  await expect(page.getByRole('button', { name: 'Connect printer' })).toBeEnabled();
+  await page.getByLabel('Printer connection').selectOption('epos');
+  await expect(page.getByRole('button', { name: 'Connect printer' })).toBeEnabled();
+
+  await page.evaluate(() => {
+    const u = new URL(location.href);
+    u.searchParams.set('shoptill_app', 'index');
+    history.replaceState(null, '', u.toString());
+    const w = window as unknown as { openedUrls: string[] };
+    w.openedUrls = [];
+    window.open = (target) => {
+      w.openedUrls.push(String(target ?? ''));
+      return null;
+    };
+  });
+  await page.getByRole('button', { name: 'Open customer display' }).click();
+  const opened = await page.evaluate(() => (window as unknown as { openedUrls: string[] }).openedUrls[0]);
+  const parsed = new URL(opened);
+  expect(parsed.searchParams.get('shoptill_app')).toBe('index');
+  expect(parsed.searchParams.get('display')).toBe('customer');
 });

@@ -16,7 +16,7 @@ import { amountToCents, centsToAmount, confirmAction, Keypad, Modal, Spinner } f
 import { addressLines } from './customer';
 import { printOrThermal, SaleDone } from './receipt';
 
-interface Tender {
+export interface Tender {
   method: string;
   label: string;
   amount: number;
@@ -27,6 +27,42 @@ interface Tender {
   intent_id?: string;
   terminal_tip?: number;
   surcharge?: number;
+}
+
+/** Sums terminal tips, surcharges, and paid amounts so due balances stay exact on split tenders. */
+export function sumTenderFees(list: Pick<Tender, 'amount' | 'terminal_tip' | 'surcharge'>[]): { terminalTips: number; surcharges: number; paid: number } {
+  const terminalTips = round(list.reduce((s, p) => s + (p.terminal_tip ?? 0), 0));
+  const surcharges = round(list.reduce((s, p) => s + (p.surcharge ?? 0), 0));
+  const paid = round(list.reduce((s, p) => s + p.amount, 0));
+  return { terminalTips, surcharges, paid };
+}
+
+/** Computes remaining balance including added terminal tips, surcharges, and cash rounding delta. */
+export function remainingBalance(baseDue: number, list: Pick<Tender, 'amount' | 'terminal_tip' | 'surcharge'>[], cashRoundingDelta = 0): number {
+  const { terminalTips, surcharges, paid } = sumTenderFees(list);
+  return round(baseDue + terminalTips + surcharges + cashRoundingDelta - paid);
+}
+
+/** Builds a terminal tender whose amount covers applied base plus terminal tip and surcharge. */
+export function buildAdapterTender(
+  adapter: Pick<ClientPaymentAdapter, 'id' | 'label'>,
+  res: PaymentIntentResult,
+  requested: number,
+  remaining: number,
+): Tender {
+  const applied = Math.min(round(res.amount || requested), remaining);
+  const terminalTip = res.terminal_tip && res.terminal_tip > 0 ? round(res.terminal_tip) : 0;
+  const surcharge = res.surcharge && res.surcharge > 0 ? round(res.surcharge) : 0;
+  return {
+    method: adapter.id,
+    label: adapter.label,
+    amount: round(applied + terminalTip + surcharge),
+    reference: res.reference || res.intent_id,
+    adapter_id: adapter.id,
+    intent_id: res.intent_id,
+    ...(terminalTip ? { terminal_tip: terminalTip } : {}),
+    ...(surcharge ? { surcharge } : {}),
+  };
 }
 
 export function Checkout({ onClose }: { onClose: () => void }) {
@@ -42,6 +78,10 @@ export function Checkout({ onClose }: { onClose: () => void }) {
       tendered: p.tendered,
       change: p.change,
       reference: p.reference,
+      adapter_id: p.adapter_id,
+      intent_id: p.intent_id,
+      terminal_tip: p.terminal_tip,
+      surcharge: p.surcharge,
     })),
   );
   const [method, setMethod] = useState(methods[0]?.[0] ?? 'cash');
@@ -51,10 +91,9 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const [customTipInput, setCustomTipInput] = useState('');
   const showTips = !!boot.value?.tips && payments.length === 0;
   const tipTotal = round(tot.total + tip);
-  const terminalTips = round(payments.reduce((s, p) => s + (p.terminal_tip ?? 0), 0));
-  const surcharges = round(payments.reduce((s, p) => s + (p.surcharge ?? 0), 0));
-  const paid = round(payments.reduce((s, p) => s + p.amount, 0));
-  const remaining = round(tipTotal - paid);
+  const { terminalTips, surcharges, paid } = sumTenderFees(payments);
+  const totalDue = round(tipTotal + terminalTips + surcharges);
+  const remaining = round(totalDue - paid);
   const { cashDue, roundingDiff } = applyCashRounding(remaining, boot.value?.cash_rounding);
   const [adapters, setAdapters] = useState<ClientPaymentAdapter[]>(() => listPaymentAdapters());
   const [selectedAdapter, setSelectedAdapter] = useState<ClientPaymentAdapter | null>(null);
@@ -129,10 +168,10 @@ export function Checkout({ onClose }: { onClose: () => void }) {
       subtotal: tot.displaySubtotal,
       discount: tot.displayDiscount,
       tax: tot.tax,
-      total: tipTotal,
+      total: totalDue,
       due: activeDue,
     });
-  }, [tipTotal, activeDue, done]);
+  }, [totalDue, activeDue, done]);
 
   if (done) {
     return <SaleDone receipt={done.receipt} change={done.change} onClose={onClose} />;
@@ -269,19 +308,6 @@ export function Checkout({ onClose }: { onClose: () => void }) {
       cart.value = emptyCart();
       checkingOut.value = false;
       const totalChange = all.reduce((s, p) => s + (p.change ?? 0), 0);
-      // Cash went into the drawer, so the drawer opens: the one POS sound every
-      // shop knows. Only when a thermal printer is connected (the kick rides USB).
-      if (printer.connected.value && all.some((p) => p.method === 'cash')) void kick();
-      if (autoPrint.value && printer.connected.value) void printOrThermal(receipt);
-      publishCustomerDisplay({
-        type: 'receipt',
-        storeName: b.store.store_name,
-        currency: b.currency,
-        total: receiptTotal,
-        change: totalChange,
-        receipt,
-      });
-      saleChime();
       const thermalReceipt: ThermalReceipt = {
         ...receipt,
         taxBreakdown: tot.taxBreakdown.map((row) => ({
@@ -293,6 +319,19 @@ export function Checkout({ onClose }: { onClose: () => void }) {
           gross: row.gross,
         })),
       };
+      // Cash went into the drawer, so the drawer opens: the one POS sound every
+      // shop knows. Only when a thermal printer is connected (the kick rides USB).
+      if (printer.connected.value && all.some((p) => p.method === 'cash')) void kick();
+      if (autoPrint.value && printer.connected.value) void printOrThermal(thermalReceipt);
+      publishCustomerDisplay({
+        type: 'receipt',
+        storeName: b.store.store_name,
+        currency: b.currency,
+        total: receiptTotal,
+        change: totalChange,
+        receipt,
+      });
+      saleChime();
       setDone({ receipt: thermalReceipt, change: totalChange });
     } catch (e) {
       finishing.current = false;
@@ -321,7 +360,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
       tender = { method, label, amount: Math.min(amount, remaining), reference: reference.trim() || undefined };
     }
     const next = tender.amount > 0 ? [...payments, tender] : payments;
-    const left = round(tipTotal + cashRoundingDelta - next.reduce((s, p) => s + p.amount, 0));
+    const left = remainingBalance(tipTotal, next, cashRoundingDelta);
     setPayments(next);
     setReference('');
     if (left <= 0) void finish(next, false, cashRoundingDelta);
@@ -331,7 +370,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const removePayment = (i: number) => {
     const next = payments.filter((_, j) => j !== i);
     setPayments(next);
-    const nextRem = round(tipTotal - next.reduce((s, p) => s + p.amount, 0));
+    const nextRem = remainingBalance(tipTotal, next);
     const nextDue = !selectedAdapter && method === 'cash' ? applyCashRounding(nextRem, boot.value?.cash_rounding).cashDue : nextRem;
     suggest(nextDue);
   };
@@ -369,21 +408,9 @@ export function Checkout({ onClose }: { onClose: () => void }) {
         res = await adapter.capture(res.intent_id);
       }
       if (res.state === 'authorized' || res.state === 'captured') {
-        const applied = Math.min(round(res.amount || requested), remaining);
-        const tTip = res.terminal_tip && res.terminal_tip > 0 ? round(res.terminal_tip) : 0;
-        const sur = res.surcharge && res.surcharge > 0 ? round(res.surcharge) : 0;
-        const tender: Tender = {
-          method: adapter.id,
-          label: adapter.label,
-          amount: applied,
-          reference: res.reference || res.intent_id,
-          adapter_id: adapter.id,
-          intent_id: res.intent_id,
-          ...(tTip ? { terminal_tip: tTip } : {}),
-          ...(sur ? { surcharge: sur } : {}),
-        };
+        const tender = buildAdapterTender(adapter, res, requested, remaining);
         const next = [...payments, tender];
-        const left = round(tipTotal - next.reduce((s, p) => s + p.amount, 0));
+        const left = remainingBalance(tipTotal, next);
         setPayments(next);
         setAdapterRun(null);
         setSelectedAdapter(null);
@@ -421,7 +448,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
 
   if (saving) {
     return (
-      <Modal title={`Charge ${money(tipTotal)}`} onClose={() => {}} wide>
+      <Modal title={`Charge ${money(totalDue)}`} onClose={() => {}} wide>
         <p class="saving">
           <Spinner /> Saving the sale…
         </p>
@@ -434,7 +461,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
   const customerLabel = c.customer ? `${c.customer.first_name} ${c.customer.last_name}`.trim() || c.customer.email : '';
 
   return (
-    <Modal title={t('Charge {amount}', { amount: money(tipTotal) })} onClose={() => void close()} wide>
+    <Modal title={t('Charge {amount}', { amount: money(totalDue) })} onClose={() => void close()} wide>
       <div class="checkout">
         <div class="checkout-left">
           <details class="checkout-summary">
@@ -669,7 +696,7 @@ export function Checkout({ onClose }: { onClose: () => void }) {
               <div class="entry" aria-live="polite">
                 {money(entered)}
               </div>
-              <Keypad cents={cents} suggestion={`${tipTotal}:${payments.length}:${method}`} onChange={setCents} onEnter={(typed) => take(centsToAmount(typed, dp))} />
+              <Keypad cents={cents} suggestion={`${totalDue}:${payments.length}:${method}`} onChange={setCents} onEnter={(typed) => take(centsToAmount(typed, dp))} />
               {overpayNonCash && <p class="warn small">Only {money(remaining)} can go on {boot.value?.payment_methods[method]}.</p>}
               <button class="primary big" disabled={entered <= 0 || remaining <= 0} onClick={() => take(entered)}>
                 {method === 'cash' && entered > activeDue

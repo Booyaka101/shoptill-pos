@@ -38,10 +38,12 @@ export const printFeedLines = signal<number>(3);
 export const autoPrint = signal<boolean>(false);
 export const scannerLayout = signal<ScannerLayout>('auto');
 
-export function startPrefs() {
+export let prefsReady: Promise<void> = Promise.resolve();
+
+export function startPrefs(): Promise<void> {
   // Restore first: the effects below must not write the defaults over a
   // device's saved choices before IndexedDB has answered.
-  void Promise.all([
+  prefsReady = Promise.all([
     getKv<Accent>('accent'),
     getKv<string | null>('accentCustom'),
     getKv<typeof density.value>('density'),
@@ -60,34 +62,38 @@ export function startPrefs() {
     getKv<number>('printFeedLines'),
     getKv<boolean>('autoPrint'),
     getKv<ScannerLayout>('scannerLayout'),
-  ]).then(([a, custom, d, s, t, b, o, h, w, pt, pe, prm, pcp, pdp, pcut, pfl, ap, sl]) => {
-    if (a) accent.value = a;
-    if (typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom)) accentCustom.value = custom;
-    if (d) density.value = d;
-    if (s !== undefined) sounds.value = s;
-    if (t) textSize.value = t;
-    if (b !== undefined) trueBlack.value = b;
-    if (o !== undefined) solid.value = o;
-    if (h !== undefined) haptics.value = h;
-    // A window smaller than when the width was chosen gives the products their room back without inverting below 320px.
-    if (typeof w === 'number') cartWidth.value = Math.round(Math.min(Math.max(w, 320), Math.max(320, window.innerWidth - 340)));
-    if (pt) {
-      printTransport.value = pt;
-      setActiveTransport(pt);
-    }
-    if (typeof pe === 'string') printEndpoint.value = pe;
-    if (prm) printRenderMode.value = prm;
-    if (pcp) printCodepage.value = pcp;
-    if (pdp) printDrawerPin.value = pdp;
-    if (pcut) printCutter.value = pcut;
-    if (typeof pfl === 'number') printFeedLines.value = pfl;
-    if (ap !== undefined) autoPrint.value = ap;
-    if (sl) {
-      scannerLayout.value = sl;
-      setScannerLayout(sl);
-    }
-    restored = true;
-  });
+  ])
+    .then(([a, custom, d, s, t, b, o, h, w, pt, pe, prm, pcp, pdp, pcut, pfl, ap, sl]) => {
+      if (a) accent.value = a;
+      if (typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom)) accentCustom.value = custom;
+      if (d) density.value = d;
+      if (s !== undefined) sounds.value = s;
+      if (t) textSize.value = t;
+      if (b !== undefined) trueBlack.value = b;
+      if (o !== undefined) solid.value = o;
+      if (h !== undefined) haptics.value = h;
+      // A window smaller than when the width was chosen gives the products their room back without inverting below 320px.
+      if (typeof w === 'number') cartWidth.value = Math.round(Math.min(Math.max(w, 320), Math.max(320, window.innerWidth - 340)));
+      if (pt) {
+        printTransport.value = pt;
+        setActiveTransport(pt);
+      }
+      if (typeof pe === 'string') printEndpoint.value = pe;
+      if (prm) printRenderMode.value = prm;
+      if (pcp) printCodepage.value = pcp;
+      if (pdp) printDrawerPin.value = pdp;
+      if (pcut) printCutter.value = pcut;
+      if (typeof pfl === 'number') printFeedLines.value = pfl;
+      if (ap !== undefined) autoPrint.value = ap;
+      if (sl) {
+        scannerLayout.value = sl;
+        setScannerLayout(sl);
+      }
+      restored = true;
+    })
+    .catch(() => {
+      restored = true;
+    });
 
   effect(() => {
     // A custom colour rides as its own variable and wins over whichever preset is selected.
@@ -153,6 +159,7 @@ export function startPrefs() {
     setScannerLayout(scannerLayout.value);
     if (restored) void setKv('scannerLayout', scannerLayout.value);
   });
+  return prefsReady;
 }
 
 let restored = false;

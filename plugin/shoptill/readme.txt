@@ -4,7 +4,7 @@ Tags: point of sale, pos, woocommerce, retail, offline
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -87,6 +87,13 @@ No. ShopTill relies on WooCommerce's native tax engine and order records and is 
 
 == Changelog ==
 
+= 1.1.1 =
+
+* Fix LAN and local bridge thermal printer connections from Settings (accept both `url` and `endpoint`, normalize origin-only URLs, fix bridge placeholder to `http://127.0.0.1:9191/print`, disconnect on transport switch, and persist endpoints so `resume()` reconnects after reload).
+* Require `CAP_REFUND` on `/orders/{id}/exchange`, honor `refund_method` on downgrade exchanges, calculate replacement tax in the exchange dialog (using `customer_tax_exempt`), exclude `META_EXCHANGE_CREDIT` from unrecorded refunds, and count `META_TERMINAL_TIP` in daily tips.
+* Include `terminal_tip` and `surcharge` in tender amounts while keeping split-payment remaining balances exact, attach `taxBreakdown` before auto-print, redact customer/fulfilment/fiscal blocks on ESC/POS gift receipts, await `reprintOrder` before printing, and preserve query params on Customer Display.
+* Honor `blind` closes in `Shifts::close()` for cashiers without `manage_woocommerce`, enforce gapless `seq_no` continuity per register/doc type/year in `Fiscal::verify()`, and defer credit-note sequence allocation into `Fiscal::seal_refund()` so mid-request crashes do not leave sequence gaps.
+
 = 1.1.0 =
 
 * Add native WooCommerce Cost of Goods Sold (COGS) core support alongside WPFactory and SkyVerge cost plugins, with no third-party cost plugin required.
@@ -166,6 +173,9 @@ No. ShopTill relies on WooCommerce's native tax engine and order records and is 
 * First public release: catalogue, selling, payments, receipts, refunds, offline queue, reports with drawer counts, kiosk mode.
 
 == Upgrade Notice ==
+
+= 1.1.1 =
+Fixes LAN/bridge thermal printing, exchange authorization and tax/report accounting, terminal tip split math, gift/reprint/auto-print receipts, Customer Display query params, blind shift closes, and gapless fiscal ledger verification.
 
 = 1.1.0 =
 Adds built-in support for WooCommerce native Cost of Goods Sold (COGS) for till cost editing, offline cost freezing, and staff profit reporting without requiring a third-party cost plugin.

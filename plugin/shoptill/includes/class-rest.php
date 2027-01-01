@@ -100,7 +100,7 @@ final class Rest {
 			),
 			'/orders/(?P<id>\d+)'           => array( WP_REST_Server::READABLE, array( __CLASS__, 'order' ), $can_use ),
 			'/orders/(?P<id>\d+)/refund'    => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'refund_order' ), $can_refund ),
-			'/orders/(?P<id>\d+)/exchange'  => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'exchange_order' ), $can_use ),
+			'/orders/(?P<id>\d+)/exchange'  => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'exchange_order' ), $can_refund ),
 			'/orders/(?P<id>\d+)/reprint'   => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'reprint_order' ), $can_use ),
 			'/orders/(?P<id>\d+)/email'     => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'email_receipt' ), $can_use ),
 			'/orders/(?P<id>\d+)/pay'       => array( WP_REST_Server::CREATABLE, array( __CLASS__, 'pay_order' ), $can_use ),
@@ -804,6 +804,7 @@ final class Rest {
 					$payload = self::order_payload( $order );
 					foreach ( $order->get_refunds() as $refund ) {
 						if ( $refund->get_meta( Orders::META_REQUEST ) === $request_id ) {
+							Fiscal::seal_refund( $refund, $order );
 							$payload['credit_note'] = Orders::credit_note_payload( $refund, $order );
 							break;
 						}
@@ -1052,10 +1053,11 @@ final class Rest {
 					},
 					wc_get_order_notes( array( 'order_id' => $order->get_id() ) )
 				),
-				'register'           => is_array( $register ) ? $register : null,
-				'cashier'            => $cashier,
-				'cashier_name'       => $cashier && get_userdata( $cashier ) ? get_userdata( $cashier )->display_name : '',
-				'fiscal'             => Fiscal::order_fiscal( $order ),
+				'register'            => is_array( $register ) ? $register : null,
+				'customer_tax_exempt' => $order->get_customer_id() > 0 && get_userdata( $order->get_customer_id() ) && Orders::is_customer_vat_exempt( new \WC_Customer( $order->get_customer_id() ) ),
+				'cashier'             => $cashier,
+				'cashier_name'        => $cashier && get_userdata( $cashier ) ? get_userdata( $cashier )->display_name : '',
+				'fiscal'              => Fiscal::order_fiscal( $order ),
 			)
 		);
 		return apply_filters( 'shoptill_receipt_payload', $payload, $order );

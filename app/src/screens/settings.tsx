@@ -6,7 +6,7 @@ import { connectPrinter, disconnectPrinter, escposReceipt, kick, printer, printe
 import { t, tn } from '../i18n';
 import { idleSignout, kiosk } from '../kiosk';
 import { ACCENTS, accent, accentCustom, autoPrint, density, haptics, printCodepage, printCutter, printDrawerPin, printEndpoint, printFeedLines, printRenderMode, printTransport, scannerLayout, solid, sounds, textSize, trueBlack } from '../prefs';
-import { listTransports, type CutterMode, type DrawerPin, type EscPosCodepage, type PrintRenderMode, type PrintTransportId } from '../print';
+import { getTransport, listTransports, type CutterMode, type DrawerPin, type EscPosCodepage, type PrintRenderMode, type PrintTransportId } from '../print';
 import { boot, lastSync, pendingCount, products, queue, register, syncing, theme } from '../state';
 import { shopDateTime, shopDay } from '../time';
 import { chooseRegister, exportQueueJson, loadQueue, pollStock, shopNow, signOut, storagePersisted, syncCatalogue } from '../sync';
@@ -215,7 +215,16 @@ export function Settings() {
         <h2>{t('Receipt printer')}</h2>
         <label>
           {t('Printer connection')}
-          <select value={printTransport.value} onChange={(e) => (printTransport.value = e.currentTarget.value as PrintTransportId)}>
+          <select
+            value={printTransport.value}
+            onChange={(e) => {
+              const next = e.currentTarget.value as PrintTransportId;
+              if (next === printTransport.value) return;
+              const prev = getTransport(printTransport.value);
+              if (prev?.status().connected) void prev.disconnect();
+              printTransport.value = next;
+            }}
+          >
             {transports.map((tr) => (
               <option key={tr.id} value={tr.id} disabled={!tr.isSupported()}>
                 {tr.label}
@@ -230,7 +239,7 @@ export function Settings() {
             <input
               value={printEndpoint.value}
               onInput={(e) => (printEndpoint.value = e.currentTarget.value)}
-              placeholder={printTransport.value === 'bridge' ? 'ws://localhost:8181' : 'http://192.168.1.50'}
+              placeholder={printTransport.value === 'bridge' ? 'http://127.0.0.1:9191/print' : 'http://192.168.1.50'}
             />
           </label>
         )}
@@ -256,7 +265,7 @@ export function Settings() {
         )}
         <div class="row-actions">
           <button
-            onClick={() => void connectPrinter(needsEndpoint && printEndpoint.value.trim() ? { endpoint: printEndpoint.value.trim() } : undefined)}
+            onClick={() => void connectPrinter(needsEndpoint ? { url: printEndpoint.value.trim() } : undefined)}
             disabled={printer.connected.value}
           >
             {printer.connected.value ? t('Connected') : t('Connect printer')}
@@ -404,7 +413,14 @@ export function Settings() {
         {pinMsg && <p class="muted">{pinMsg}</p>}
         {pinErr && <p class="error" role="alert">{pinErr}</p>}
         <div class="row-actions">
-          <button type="button" onClick={() => window.open(`${location.pathname}?display=customer`, 'shoptill-customer-display', 'noopener')}>
+          <button
+            type="button"
+            onClick={() => {
+              const url = new URL(location.href);
+              url.searchParams.set('display', 'customer');
+              window.open(url.toString(), 'shoptill-customer-display', 'noopener');
+            }}
+          >
             {t('Open customer display')}
           </button>
           <button onClick={logout}>{t('Sign out')}</button>

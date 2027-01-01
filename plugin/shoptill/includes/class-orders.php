@@ -1593,25 +1593,6 @@ final class Orders {
 	}
 
 	/**
-	 * Allocates the next monotonic sequence number for a sequence key.
-	 *
-	 * @param string $seq_key Sequence identifier.
-	 * @param string $prefix  Optional string prefix.
-	 * @return string
-	 */
-	private static function next_sequence( $seq_key, $prefix = '' ) {
-		$seq_key = substr( sanitize_key( $seq_key ), 0, 128 );
-		return Locks::with_keys(
-			array( 'seq_' . $seq_key ),
-			static function () use ( $seq_key, $prefix ) {
-				$num       = Schema::allocate_sequence_val( $seq_key );
-				$formatted = $prefix . str_pad( (string) $num, 6, '0', STR_PAD_LEFT );
-				return (string) apply_filters( 'shoptill_format_credit_note_number', $formatted, $num, $seq_key );
-			}
-		);
-	}
-
-	/**
 	 * Builds validated WooCommerce refund line items and total from payload lines.
 	 *
 	 * @return array{line_items: array, amount: float}|WP_Error
@@ -1837,11 +1818,6 @@ final class Orders {
 			return new WP_Error( 'shoptill_register', __( 'Unknown register.', 'shoptill' ), array( 'status' => 422 ) );
 		}
 
-		$cn_number = self::next_sequence( 'credit_note_' . $register['id'], 'CN-' );
-		if ( is_wp_error( $cn_number ) ) {
-			return $cn_number;
-		}
-
 		// Saved with the refund's first save, which WooCommerce makes well before its refund hooks, so a
 		// request that dies after it happens once and reports where it was made, and one that dies
 		// before it happens on the retry.
@@ -1851,7 +1827,6 @@ final class Orders {
 				self::META_OFF_OWED        => $off_owed > 0 ? $off_owed : null,
 				self::META_REFUND_BY       => $paid_back > 0 ? $method : null,
 				self::META_REFUND_PAYMENTS => $legs ? $legs : null,
-				self::META_CREDIT_NOTE     => $cn_number,
 				self::META_REGISTER        => $register,
 				self::META_CASHIER         => get_current_user_id(),
 			)
@@ -1867,7 +1842,7 @@ final class Orders {
 		if ( is_wp_error( $refund ) ) {
 			return $refund;
 		}
-		Fiscal::seal_refund( $refund, $order, $cn_number );
+		Fiscal::seal_refund( $refund, $order );
 
 		if ( $off_owed > 0 ) {
 			/* translators: %s: amount */
@@ -1923,6 +1898,9 @@ final class Orders {
 	 * Atomic item return + replacement order under per-order and sorted per-SKU locks (never global shoptill_stock).
 	 */
 	public static function exchange_order( $order_id, array $payload ) {
+		if ( ! current_user_can( Plugin::CAP_REFUND ) ) {
+			return new WP_Error( 'shoptill_exchange_forbidden', __( 'You do not have permission to process exchanges.', 'shoptill' ), array( 'status' => 403 ) );
+		}
 		$order_id     = (int) $order_id;
 		$return_items = isset( $payload['return_items'] ) ? (array) $payload['return_items'] : array();
 		$new_lines    = isset( $payload['new_lines'] ) ? (array) $payload['new_lines'] : array();
@@ -2059,6 +2037,9 @@ final class Orders {
 				$ref_method  = '';
 				if ( $refund_back > 0 ) {
 					$ref_payload = $payload;
+					if ( empty( $ref_payload['method'] ) && ! empty( $ref_payload['refund_method'] ) ) {
+						$ref_payload['method'] = $ref_payload['refund_method'];
+					}
 					if ( empty( $ref_payload['method'] ) && empty( $ref_payload['payments'] ) && empty( $ref_payload['refund_payments'] ) ) {
 						$ref_payload['method'] = 'cash';
 					}
@@ -2071,11 +2052,6 @@ final class Orders {
 					$ref_method = $resolved['method'];
 				}
 
-				$cn_number = self::next_sequence( 'credit_note_' . $register['id'], 'CN-' );
-				if ( is_wp_error( $cn_number ) ) {
-					self::discard( $new_order );
-					return $cn_number;
-				}
 				$restock = true;
 				foreach ( $return_items as $ri ) {
 					if ( is_array( $ri ) && array_key_exists( 'restock', $ri ) && ! $ri['restock'] ) {
@@ -2090,7 +2066,6 @@ final class Orders {
 					array(
 						self::META_REGISTER        => $register,
 						self::META_CASHIER         => $cashier_id,
-						self::META_CREDIT_NOTE     => $cn_number,
 						self::META_EXCHANGE_CREDIT => $credit_applied > 0 ? $credit_applied : null,
 						self::META_REFUND_BY       => $refund_back > 0 ? $ref_method : null,
 						self::META_REFUND_PAYMENTS => $ref_legs ? $ref_legs : null,
@@ -2120,7 +2095,8 @@ final class Orders {
 				);
 				$new_order->save();
 				Costs::stamp_items( $new_order );
-				Fiscal::seal_refund( $refund, $order, $cn_number );
+				$sealed_refund = Fiscal::seal_refund( $refund, $order );
+				$cn_number     = is_array( $sealed_refund ) ? (string) $sealed_refund['doc_number'] : (string) $refund->get_meta( self::META_CREDIT_NOTE );
 				Fiscal::seal_order( $new_order, array( 'offline' => false ) );
 
 				$order->update_meta_data( self::META_EXCHANGED_TO, $new_order->get_id() );

@@ -172,11 +172,19 @@ export interface CreditNotePayload {
   created_at: number;
 }
 
+export interface ExchangeRefundSummary {
+  id: number;
+  order_id: number;
+  amount: number;
+  reason: string;
+  credit_note_number: string;
+}
+
 export interface ExchangeResponse {
-  refund: Order;
+  refund: ExchangeRefundSummary | null;
   order: Order;
   net_due: number;
-  credit_note?: CreditNotePayload;
+  credit_note?: CreditNotePayload | null;
 }
 
 export interface ShiftMovement {
@@ -351,6 +359,7 @@ export interface Order extends OrderSummary {
   /** Still to pay on a sale put on account or synced underpaid. */
   owed: number;
   tax_exempt?: boolean;
+  customer_tax_exempt?: boolean;
   email: string;
   phone: string;
   billing_address: string[];

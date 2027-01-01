@@ -21,17 +21,17 @@
     </picture>
   </a>
   &nbsp;
-  <a href="https://github.com/Booyaka101/shoptill-pos/releases/tag/v1.1.0">
+  <a href="https://github.com/Booyaka101/shoptill-pos/releases/tag/v1.1.1">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
       <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" />
-      <img alt="Release v1.1.0" src=".github/assets/btn-3-dark.svg" height="34" />
+      <img alt="Release v1.1.1" src=".github/assets/btn-3-dark.svg" height="34" />
     </picture>
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Booyaka101/shoptill-pos/releases/latest"><img alt="Release v1.1.0" src="https://img.shields.io/github/v/release/Booyaka101/shoptill-pos?style=flat-square&amp;label=release&amp;labelColor=181816&amp;color=c24d2c" /></a>
+  <a href="https://github.com/Booyaka101/shoptill-pos/releases/latest"><img alt="Release v1.1.1" src="https://img.shields.io/github/v/release/Booyaka101/shoptill-pos?style=flat-square&amp;label=release&amp;labelColor=181816&amp;color=c24d2c" /></a>
   <a href="https://github.com/Booyaka101/shoptill-pos/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/shoptill-pos/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=181816&amp;color=1f6f4a" /></a>
   <img alt="WordPress 6.2+" src="https://img.shields.io/badge/WordPress-6.2%2B-5c5a54?style=flat-square&amp;labelColor=181816" />
   <img alt="WooCommerce 8.0+" src="https://img.shields.io/badge/WooCommerce-8.0%2B-5c5a54?style=flat-square&amp;labelColor=181816" />
@@ -88,7 +88,7 @@ Every sale is a normal WooCommerce order (`created_via = shoptill`). Stock, taxe
 
 <h2 id="install">Install</h2>
 
-> **Want a turnkey store setup pack?** Get the [ShopTill POS Setup Pack ($29)](https://boschwave8.gumroad.com/l/shoptill-pos-setup-pack): verified `shoptill-1.0.0.zip` release build, store-launch walkthrough, Windows/Android kiosk lockdown guide, and ESC/POS thermal printer setup checklist.
+> **Want a turnkey store setup pack?** Get the [ShopTill POS Setup Pack ($29)](https://boschwave8.gumroad.com/l/shoptill-pos-setup-pack): verified `shoptill-1.1.1.zip` release build, store-launch walkthrough, Windows/Android kiosk lockdown guide, and ESC/POS thermal printer setup checklist.
 
 1. Build the app: `cd app && npm ci && npm run build`. This writes to `plugin/shoptill/app`.
 2. Zip `plugin/shoptill` and upload it under Plugins, or copy it to `wp-content/plugins/`. On Windows, `powershell -NoProfile -ExecutionPolicy Bypass -File dev\zip.ps1` builds `shoptill.zip` with the forward-slash entry names WordPress's uploader needs. Then activate it. WooCommerce 8.0+ and WordPress 6.2+ are required. Both order storage modes work (HPOS and legacy posts).

@@ -215,3 +215,56 @@ describe('kiosk cursor idle hiding and sound AudioContext unlock', () => {
     expect(createBuffer).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('terminal tip and surcharge tender accounting', () => {
+  it('includes terminal_tip and surcharge in tender.amount and keeps split remaining exact across 0-, 2-, and 3-decimal currencies', async () => {
+    const { setCurrency } = await import('../../src/money');
+    const { buildAdapterTender, remainingBalance } = await import('../../src/screens/checkout');
+    const adapter = { id: 'stripe', label: 'Stripe Terminal' };
+
+    // 2-decimal USD single full payment with terminal tip + surcharge.
+    setCurrency({ code: 'USD', symbol: '$', position: 'left', decimals: 2, decimal_separator: '.', thousand_separator: ',' });
+    const full = buildAdapterTender(
+      adapter,
+      { intent_id: 'pi_full', state: 'captured', amount: 100, terminal_tip: 10, surcharge: 2.5 },
+      100,
+      100,
+    );
+    expect(full.amount).toBe(112.5);
+    expect(remainingBalance(100, [full])).toBe(0);
+
+    // 2-decimal USD split payment: remaining must stay 40.00 (not 32.50 after a 6.00 tip + 1.50 surcharge).
+    const split1 = buildAdapterTender(
+      adapter,
+      { intent_id: 'pi_split', state: 'captured', amount: 60, terminal_tip: 6, surcharge: 1.5 },
+      60,
+      100,
+    );
+    expect(split1.amount).toBe(67.5);
+    expect(remainingBalance(100, [split1])).toBe(40);
+    expect(remainingBalance(100, [split1, { amount: 40 }])).toBe(0);
+    expect(remainingBalance(100, [])).toBe(100);
+
+    // 0-decimal JPY.
+    setCurrency({ code: 'JPY', symbol: '¥', position: 'left', decimals: 0, decimal_separator: '.', thousand_separator: ',' });
+    const jpy = buildAdapterTender(
+      adapter,
+      { intent_id: 'pi_jpy', state: 'captured', amount: 1000, terminal_tip: 150, surcharge: 25 },
+      1000,
+      1500,
+    );
+    expect(jpy.amount).toBe(1175);
+    expect(remainingBalance(1500, [jpy])).toBe(500);
+
+    // 3-decimal KWD.
+    setCurrency({ code: 'KWD', symbol: 'KD', position: 'left_space', decimals: 3, decimal_separator: '.', thousand_separator: ',' });
+    const kwd = buildAdapterTender(
+      adapter,
+      { intent_id: 'pi_kwd', state: 'captured', amount: 1.25, terminal_tip: 0.125, surcharge: 0.035 },
+      1.25,
+      2.0,
+    );
+    expect(kwd.amount).toBe(1.41);
+    expect(remainingBalance(2.0, [kwd])).toBe(0.75);
+  });
+});

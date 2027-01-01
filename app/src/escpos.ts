@@ -299,23 +299,26 @@ export function escposReceipt(r: ThermalReceipt, store: ThermalStoreInfo, opts?:
     if (r.owed && r.owed > eps) push(columns('Still owed', money(r.owed), width, cp));
     if (r.refunded > eps) push(columns('Refunded', `-${money(r.refunded)}`, width, cp));
   }
-  if (r.fulfil) {
+  if (r.fulfil && !r.gift) {
     push(text('', cp), bold(true), text(r.fulfil.how === 'collect' ? 'TO COLLECT' : 'TO DELIVER', cp), bold(false));
     push(...wrapped(r.fulfil.to.join(', '), width, cp));
   }
-  if (r.customer) push(columns('Customer', r.customer, width, cp));
+  if (r.customer && !r.gift) push(columns('Customer', r.customer, width, cp));
   if (r.note) push(text('', cp), ...wrapped(`Note: ${r.note}`, width, cp));
   const copyNum = r.copyNumber ?? r.fiscal?.copy_number;
-  if (r.copy || (copyNum && copyNum > 0)) {
+  if (r.gift) {
+    push(align(1), text('** GIFT RECEIPT **', cp));
+  } else if (r.copy || (copyNum && copyNum > 0)) {
     push(align(1), text(copyNum && copyNum > 0 ? `** COPY #${copyNum} **` : '** COPY **', cp));
   }
-  if (r.gift) push(align(1), text('** GIFT RECEIPT **', cp));
-  const docNum = r.fiscalNumber ?? r.fiscal?.doc_number;
-  const entryHash = r.fiscalHash ?? r.fiscal?.entry_hash;
-  if (docNum) push(align(0), columns('Fiscal doc', docNum, width, cp));
-  if (entryHash) push(align(0), columns('Hash', entryHash.slice(0, 16), width, cp));
-  const qrData = r.fiscalQr ?? r.fiscal?.qr_data ?? (docNum && entryHash ? `${docNum}|${entryHash.slice(0, 16)}` : '');
-  if (qrData) push(align(1), ...Array.from(escposQr(qrData)));
+  if (!r.gift) {
+    const docNum = r.fiscalNumber ?? r.fiscal?.doc_number;
+    const entryHash = r.fiscalHash ?? r.fiscal?.entry_hash;
+    if (docNum) push(align(0), columns('Fiscal doc', docNum, width, cp));
+    if (entryHash) push(align(0), columns('Hash', entryHash.slice(0, 16), width, cp));
+    const qrData = r.fiscalQr ?? r.fiscal?.qr_data ?? (docNum && entryHash ? `${docNum}|${entryHash.slice(0, 16)}` : '');
+    if (qrData) push(align(1), ...Array.from(escposQr(qrData)));
+  }
   if (store.footer) push(align(1), text('', cp), ...wrapped(store.footer, width, cp));
   const feedCount = Math.max(0, Math.min(12, opts?.feedLines ?? 3));
   push(align(1), feed(feedCount), buildCut(opts?.cutter));
