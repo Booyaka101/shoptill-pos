@@ -1238,6 +1238,8 @@ test('a reprint from order history says it is a copy, and a gift receipt leaves 
   await modal(page).getByRole('button', { name: 'Reprint' }).dblclick();
   await expect.poll(() => page.evaluate(() => (window as unknown as { prints: boolean[] }).prints)).toEqual([true]);
   expect(await page.evaluate(() => (window as unknown as { texts: string[] }).texts[0])).toContain('Copy #1');
+  // Clear the 500ms double-click guard before the deliberate second reprint.
+  await page.waitForTimeout(650);
   await page.evaluate(() => (window.print = () => {}));
   await modal(page).getByRole('button', { name: 'Reprint' }).click();
   await expect(page.locator('#print-root .receipt')).toContainText('Copy #2');
