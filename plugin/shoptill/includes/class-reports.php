@@ -83,7 +83,7 @@ final class Reports {
 			$fees = 0.0;
 			foreach ( $order->get_fees() as $fee ) {
 				$fees += (float) $fee->get_total() + (float) $fee->get_total_tax();
-				if ( 'yes' === $fee->get_meta( Orders::META_TIP ) || 'Tip' === $fee->get_name() ) {
+				if ( 'yes' === $fee->get_meta( Orders::META_TIP ) || 'yes' === $fee->get_meta( Orders::META_TERMINAL_TIP ) || 'Tip' === $fee->get_name() ) {
 					$totals['tips'] += (float) $fee->get_total();
 				}
 			}
@@ -196,8 +196,8 @@ final class Reports {
 			} else {
 				$totals['web_refunds'] += $amount;
 			}
-			// What came off a debt was never in the drawer, so only the rest counts against a method.
-			$paid_back = $amount - Orders::off_owed( $refund );
+			// Debt offsets and exchange credits never leave the drawer, so only the remainder counts against a method.
+			$paid_back = self::refund_paid_back( $refund );
 			if ( $paid_back > 0.1 * pow( 10, -$decimals ) ) {
 				self::add_refund_methods( $by_method, $refund, $paid_back, $methods, $decimals );
 			}
@@ -272,12 +272,16 @@ final class Reports {
 		$bucket   = array();
 		foreach ( self::matching_refunds( $range, $register_id ) as $entry ) {
 			$refund    = $entry['refund'];
-			$paid_back = (float) $refund->get_amount() - Orders::off_owed( $refund );
+			$paid_back = self::refund_paid_back( $refund );
 			if ( $paid_back > 0.1 * pow( 10, -$decimals ) ) {
 				self::add_refund_methods( $bucket, $refund, $paid_back, $methods, $decimals );
 			}
 		}
 		return isset( $bucket['cash'] ) ? (float) $bucket['cash']['refunds'] : 0.0;
+	}
+
+	private static function refund_paid_back( $refund ) {
+		return (float) $refund->get_amount() - Orders::off_owed( $refund ) - (float) $refund->get_meta( Orders::META_EXCHANGE_CREDIT );
 	}
 
 	private static function matching_refunds( $range, $register_id ) {

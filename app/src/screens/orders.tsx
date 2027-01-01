@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api, type CreditNotePayload, type Order, type OrderSummary, type Payment, type Product, type ShipTo } from '../api';
+import { api, type CreditNotePayload, type ExchangeRefundSummary, type Order, type OrderSummary, type Payment, type Product, type ShipTo } from '../api';
 import { uid, type Cart, type CartLine } from '../cart';
 import { db, type QueuedOrder } from '../db';
 import { kick, printer } from '../escpos';
@@ -8,7 +8,7 @@ import { decimals, money, parseAmount, round } from '../money';
 import { boot, cart, failedCount, normSearch, notify, online, openToPack, products, queue, register, screen } from '../state';
 import { shopDate, shopDateTime, shopDay, shopTime } from '../time';
 import { discardQueued, exportQueueJson, flushQueue, pollStock, pollToPack, retryQueued, shopNow, storagePersisted } from '../sync';
-import { refundTotal } from '../totals';
+import { calculate, refundTotal } from '../totals';
 import { confirmAction, downloadFile, Modal, requestIds, Spinner, Stepper, StorageWarningBanner } from '../ui';
 import { CreditNoteModal, EmailReceipt, giftFromOrder, printOrThermal, receiptFromOrder, updatePrintingFiscal } from './receipt';
 
@@ -285,7 +285,7 @@ function ExchangeModal({
   onClose,
 }: {
   order: Order;
-  onDone: (nextOrder: Order, creditNote?: CreditNotePayload, refundOrder?: Order) => void;
+  onDone: (nextOrder: Order, creditNote?: CreditNotePayload | null, refundOrder?: ExchangeRefundSummary | null) => void;
   onClose: () => void;
 }) {
   const methods = Object.entries(boot.value?.payment_methods ?? {});
@@ -317,7 +317,20 @@ function ExchangeModal({
   }, [search, products.value]);
 
   const returnTotal = Math.min(refundTotal(order.items, returnQty, decimals()), order.remaining_refund);
-  const newTotal = round(newItems.reduce((sum, x) => sum + (x.product.price ?? 0) * x.qty, 0));
+  const taxCfg = boot.value?.tax;
+  const exchangeExempt = order.customer_tax_exempt ?? false;
+  const calcLines = newItems
+    .filter((x) => x.qty > 0)
+    .map((x) => ({
+      price: x.product.price ?? 0,
+      qty: x.qty,
+      taxable: x.product.tax_status === 'taxable',
+      taxClass: x.product.tax_class,
+      discount: 0,
+      couponDiscount: 0,
+    }));
+  const newTotals = taxCfg && calcLines.length ? calculate(calcLines, taxCfg, 0, exchangeExempt) : null;
+  const newTotal = newTotals ? newTotals.total : round(calcLines.reduce((sum, l) => sum + l.price * l.qty, 0));
   const netDue = round(newTotal - returnTotal);
   const tol = 10 ** -(decimals() + 1);
   const hasReturns = Object.values(returnQty).some((q) => q > 0);
@@ -455,6 +468,12 @@ function ExchangeModal({
           <span>{t('Returned credit')}</span>
           <strong>{money(returnTotal)}</strong>
         </div>
+        {newTotals && newTotals.tax > 0 && (
+          <div class="row muted">
+            <span>{taxCfg?.prices_include_tax ? t('Includes tax') : t('Tax')}</span>
+            <span>{money(newTotals.tax)}</span>
+          </div>
+        )}
         <div class="row">
           <span>{t('Replacement total')}</span>
           <strong>{money(newTotal)}</strong>
@@ -664,28 +683,34 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
   const [dialog, setDialog] = useState<'refund' | 'exchange' | 'email' | 'pay' | 'note' | null>(null);
   const [creditView, setCreditView] = useState<{ order: Order; creditNote: CreditNotePayload } | null>(null);
   const lastReprintAt = useRef(0);
+  const reprinting = useRef(false);
   useEffect(() => {
     api.order(id).then(setOrder, (e) => setError(e.message));
   }, [id]);
 
-  const reprint = (o: Order) => {
-    void printOrThermal(receiptFromOrder(o));
+  const reprint = async (o: Order) => {
     const now = Date.now();
-    if (now - lastReprintAt.current < 500) return;
+    if (reprinting.current || now - lastReprintAt.current < 500) return;
     lastReprintAt.current = now;
-    void api
-      .reprintOrder(o.id)
-      .then((res) => {
-        const nextFiscal = {
-          ...(o.fiscal ?? { doc_number: res.doc_number, entry_hash: res.entry_hash }),
-          doc_number: res.doc_number,
-          entry_hash: res.entry_hash,
-          copy_number: res.copy_number,
-        };
-        setOrder((cur) => (cur && cur.id === o.id ? { ...cur, fiscal: nextFiscal } : cur));
-        updatePrintingFiscal(o.client_id, nextFiscal);
-      })
-      .catch(() => null);
+    reprinting.current = true;
+    let printable = o;
+    try {
+      const res = await api.reprintOrder(o.id);
+      const nextFiscal = {
+        ...(o.fiscal ?? { doc_number: res.doc_number, entry_hash: res.entry_hash }),
+        doc_number: res.doc_number,
+        entry_hash: res.entry_hash,
+        copy_number: res.copy_number,
+      };
+      printable = { ...o, fiscal: nextFiscal };
+      setOrder((cur) => (cur && cur.id === o.id ? { ...cur, fiscal: nextFiscal } : cur));
+      updatePrintingFiscal(o.client_id, nextFiscal);
+    } catch {
+      // Offline or reprint counter unavailable; print the order snapshot already loaded.
+    } finally {
+      reprinting.current = false;
+    }
+    await printOrThermal(receiptFromOrder(printable));
   };
 
   return (
@@ -696,7 +721,7 @@ export function OrderDetail({ id, onClose }: { id: number; onClose: () => void }
       footer={
         order && (
           <>
-            <button onClick={() => reprint(order)}>{t('Reprint')}</button>
+            <button onClick={() => void reprint(order)}>{t('Reprint')}</button>
             {order.items.some((i) => i.qty > i.qty_refunded) && <button onClick={() => void printOrThermal(giftFromOrder(order))}>{t('Gift receipt')}</button>}
             <button onClick={() => setDialog('email')}>{t('Email')}</button>
             {order.owed > 0 && (

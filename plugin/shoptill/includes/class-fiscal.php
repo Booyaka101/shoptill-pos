@@ -300,11 +300,16 @@ final class Fiscal {
 					return $existing;
 				}
 				$doc_number = '' !== $cn_number ? (string) $cn_number : (string) $refund->get_meta( Orders::META_CREDIT_NOTE );
-				$seq_no     = preg_match( '/(\d+)$/', $doc_number, $m )
-					? (int) $m[1]
-					: Schema::allocate_sequence_val( 'cn_fiscal_' . ( '' !== $register_id ? $register_id : 'default' ) );
+				$reg_key    = '' !== $register_id ? $register_id : 'default';
 				if ( '' === $doc_number ) {
-					$doc_number = 'CN-' . str_pad( (string) $seq_no, 6, '0', STR_PAD_LEFT );
+					$seq_key    = 'credit_note_' . $reg_key;
+					$seq_no     = Schema::allocate_sequence_val( $seq_key );
+					$formatted  = 'CN-' . str_pad( (string) $seq_no, 6, '0', STR_PAD_LEFT );
+					$doc_number = (string) apply_filters( 'shoptill_format_credit_note_number', $formatted, $seq_no, $seq_key );
+				} else {
+					$seq_no = preg_match( '/(\d+)$/', $doc_number, $m )
+						? (int) $m[1]
+						: Schema::allocate_sequence_val( 'cn_fiscal_' . $reg_key );
 				}
 
 				$parent_ledger_id = (int) $order->get_meta( self::META_LEDGER_ID );
@@ -375,6 +380,9 @@ final class Fiscal {
 					)
 				);
 
+				if ( '' === (string) $refund->get_meta( Orders::META_CREDIT_NOTE ) ) {
+					$refund->update_meta_data( Orders::META_CREDIT_NOTE, $doc_number );
+				}
 				$refund->update_meta_data( self::META_DOC_NUMBER, $doc_number );
 				$refund->update_meta_data( self::META_HASH, $entry_hash );
 				$refund->update_meta_data( self::META_LEDGER_ID, $ledger_id );
@@ -525,33 +533,42 @@ final class Fiscal {
 
 		$checked    = 0;
 		$last_hash  = array();
+		$last_seq   = array();
 		$zero_chain = str_repeat( '0', 64 );
 
 		foreach ( (array) $rows as $row ) {
 			$checked++;
 			$reg           = (string) $row['register_id'];
+			$reg_key       = '' !== $reg ? $reg : 'default';
+			$doc_type      = (string) $row['doc_type'];
+			$seq_key       = 'sale' === $doc_type
+				? 'sale:' . $reg_key . ':' . substr( (string) $row['created_at_utc'], 0, 4 )
+				: $doc_type . ':' . $reg_key;
+			$expected_seq  = isset( $last_seq[ $seq_key ] ) ? $last_seq[ $seq_key ] + 1 : 1;
+			$seq_no        = (int) $row['seq_no'];
 			$expected_prev = isset( $last_hash[ $reg ] ) ? $last_hash[ $reg ] : $zero_chain;
 			$recomputed    = hash( 'sha256', (string) $row['prev_hash'] . '|' . (string) $row['payload_json'] );
 			$decoded       = json_decode( (string) $row['payload_json'], true );
 
 			$columns_match = is_array( $decoded )
-				&& ( (string) ( $decoded['doc_type'] ?? '' ) === (string) $row['doc_type'] )
+				&& ( (string) ( $decoded['doc_type'] ?? '' ) === $doc_type )
 				&& ( (string) ( $decoded['doc_number'] ?? '' ) === (string) $row['doc_number'] )
-				&& ( (int) ( $decoded['seq_no'] ?? 0 ) === (int) $row['seq_no'] )
+				&& ( (int) ( $decoded['seq_no'] ?? 0 ) === $seq_no )
 				&& ( (int) ( $decoded['order_id'] ?? 0 ) === (int) $row['order_id'] )
 				&& ( (string) ( $decoded['register_id'] ?? '' ) === $reg )
 				&& ( (string) ( $decoded['currency'] ?? '' ) === (string) $row['currency'] )
 				&& ( (string) ( $decoded['gross_total'] ?? '' ) === (string) $row['gross_total'] )
 				&& ( (string) ( $decoded['tax_total'] ?? '' ) === (string) $row['tax_total'] );
 
-			if ( $row['prev_hash'] !== $expected_prev || $row['entry_hash'] !== $recomputed || ! $columns_match ) {
+			if ( $row['prev_hash'] !== $expected_prev || $row['entry_hash'] !== $recomputed || ! $columns_match || $seq_no !== $expected_seq ) {
 				return array(
 					'valid'     => false,
 					'checked'   => $checked,
 					'broken_id' => (int) $row['id'],
 				);
 			}
-			$last_hash[ $reg ] = (string) $row['entry_hash'];
+			$last_hash[ $reg ]    = (string) $row['entry_hash'];
+			$last_seq[ $seq_key ] = $seq_no;
 		}
 
 		return array(

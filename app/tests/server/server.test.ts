@@ -2167,8 +2167,22 @@ describe.skipIf(!url || !token)('sales API', () => {
       const closed = await call(`shifts/${shiftId}/close`, { counted_cash: round2(expectedApprox + 1), blind: true, variance_note: 'Over by 1' });
       expect(closed.status).toBe(200);
       expect(closed.json.shift.status).toBe('closed');
-      expect(closed.json.shift.expected_cash).toBeGreaterThanOrEqual(50 + 25);
-      expect(closed.json.shift.variance).toBeCloseTo(round2(expectedApprox + 1 - closed.json.shift.expected_cash), 2);
+      expect(closed.json.shift.blind).toBe(true);
+      expect(closed.json.shift.expected_cash).toBeNull();
+      expect(closed.json.shift.variance).toBeNull();
+
+      // Managers still see the stored expected cash and variance on the closed shift record.
+      if (adminToken) {
+        const storedShifts = (await call(`shifts?register_id=${register}&limit=5`, undefined, undefined, adminToken)).json.shifts as {
+          id: number;
+          expected_cash: number;
+          variance: number;
+        }[];
+        const stored = storedShifts.find((s) => s.id === shiftId);
+        expect(stored).toBeTruthy();
+        expect(stored!.expected_cash).toBeGreaterThanOrEqual(50 + 25);
+        expect(stored!.variance).toBeCloseTo(round2(expectedApprox + 1 - stored!.expected_cash), 2);
+      }
 
       const summary = (await call(`reports/summary?register_id=${register}`)).json;
       expect(Array.isArray(summary.by_tax)).toBe(true);
@@ -2236,7 +2250,7 @@ describe.skipIf(!url || !token)('sales API', () => {
       expect(splitRefund.json.refunds[0].method).toBe('split');
       expect(splitRefund.json.refunds[0].payments).toHaveLength(2);
 
-      // 2. Atomic exchange (return 1 unit, take 2 units, idempotent by client_id).
+      // 2. Atomic exchange: requires CAP_REFUND, honors refund_method, and excludes exchange credit from unrecorded refunds.
       const twoLines = [{ product_id: product.id, qty: 2, price: product.price }];
       const twoTotal = await due({ lines: twoLines });
       const origOrder = (await sale({ lines: twoLines, payments: [{ method: 'cash', amount: twoTotal }] })).json;
@@ -2251,14 +2265,69 @@ describe.skipIf(!url || !token)('sales API', () => {
         client_id: exClientId,
         reason: 'Size swap',
       };
+      // Cashier without CAP_REFUND is rejected with 403.
+      wp('option', 'update', 'shoptill_cashier_refunds', 'no');
+      const cashierDeniedEx = await call(`orders/${origOrder.id}/exchange`, exBody);
+      expect(cashierDeniedEx.status).toBe(403);
+      wp('option', 'update', 'shoptill_cashier_refunds', 'yes');
+
       const ex1 = await call(`orders/${origOrder.id}/exchange`, exBody, undefined, admin);
       expect(ex1.status).toBe(200);
       createdOrders.push(ex1.json.order.id);
       expect(ex1.json.credit_note.number).toMatch(/^CN-/);
+      expect(ex1.json.refund).toMatchObject({
+        id: expect.any(Number),
+        order_id: origOrder.id,
+        amount: expect.any(Number),
+        reason: 'Size swap',
+        credit_note_number: ex1.json.credit_note.number,
+      });
       expect(ex1.json.net_due).toBeGreaterThan(0);
       const ex2 = await call(`orders/${origOrder.id}/exchange`, exBody, undefined, admin);
       expect(ex2.status).toBe(200);
       expect(ex2.json.order.id).toBe(ex1.json.order.id);
+
+      // Even exchange must not leak exchange credit into unrecorded refunds.
+      const unrecBefore = ((await call(`reports/summary?register_id=${register}`, undefined, undefined, admin)).json.by_method as { method: string; refunds: number }[]).find((m) => m.method === 'unrecorded')?.refunds ?? 0;
+      const evenOrig = (await sale({ lines: [{ product_id: product.id, qty: 1, price: product.price }], payments: [{ method: 'cash', amount: total }] })).json;
+      createdOrders.push(evenOrig.id);
+      const evenEx = await call(
+        `orders/${evenOrig.id}/exchange`,
+        {
+          return_items: [{ item_id: evenOrig.items[0].id, qty: 1, restock: true }],
+          new_lines: [{ product_id: product.id, qty: 1, price: product.price }],
+          register_id: register,
+          client_id: `ex-even-${clientId()}`,
+        },
+        undefined,
+        admin,
+      );
+      expect(evenEx.status).toBe(200);
+      createdOrders.push(evenEx.json.order.id);
+      expect(evenEx.json.net_due).toBeCloseTo(0, 2);
+      const unrecAfter = ((await call(`reports/summary?register_id=${register}`, undefined, undefined, admin)).json.by_method as { method: string; refunds: number }[]).find((m) => m.method === 'unrecorded')?.refunds ?? 0;
+      expect(unrecAfter).toBeCloseTo(unrecBefore, 2);
+
+      // Downgrade exchange honors refund_method ('card' instead of defaulting to 'cash').
+      const downOrig = (await sale({ lines: twoLines, payments: [{ method: 'cash', amount: twoTotal }] })).json;
+      createdOrders.push(downOrig.id);
+      const downEx = await call(
+        `orders/${downOrig.id}/exchange`,
+        {
+          return_items: [{ item_id: downOrig.items[0].id, qty: 2, restock: true }],
+          new_lines: [{ product_id: product.id, qty: 1, price: product.price }],
+          refund_method: 'card',
+          register_id: register,
+          client_id: `ex-down-${clientId()}`,
+        },
+        undefined,
+        admin,
+      );
+      expect(downEx.status).toBe(200);
+      createdOrders.push(downEx.json.order.id);
+      expect(downEx.json.net_due).toBeLessThan(0);
+      const downRefundMethod = wp('eval', `echo wc_get_order(${downEx.json.refund.id})->get_meta('_shoptill_refund_method');`).toString().trim();
+      expect(downRefundMethod).toBe('card');
 
       // 3. 5-cent Swedish cash rounding.
       wp('option', 'update', 'shoptill_cash_rounding', '5c');
@@ -2360,6 +2429,49 @@ describe.skipIf(!url || !token)('sales API', () => {
       expect(verifyOk.json.checked).toBeGreaterThanOrEqual(3);
       expect(verifyOk.json.broken_id).toBeNull();
 
+      // Empty register verifies cleanly; gaps and non-1 starts fail even with valid hash chains; years track separately.
+      const emptyVerify = await call('fiscal/verify?register_id=empty-fiscal-check', undefined, undefined, admin);
+      expect(emptyVerify.status).toBe(200);
+      expect(emptyVerify.json).toEqual({ valid: true, checked: 0, broken_id: null });
+
+      const gapCheckJson = wp(
+        'eval',
+        `global $wpdb;
+        $t = $wpdb->prefix . 'shoptill_fiscal_ledger';
+        $ins = function ($reg, $type, $seq, $num, $year, $prev) use ($wpdb, $t) {
+          $payload = wp_json_encode(array(
+            'doc_type' => $type, 'doc_number' => $num, 'seq_no' => $seq, 'register_id' => $reg,
+            'order_id' => 999, 'currency' => 'USD', 'gross_total' => '10.000000', 'tax_total' => '0.000000',
+          ));
+          $hash = hash('sha256', $prev . '|' . $payload);
+          $wpdb->insert($t, array(
+            'outlet_id' => '', 'register_id' => $reg, 'doc_type' => $type, 'seq_no' => $seq,
+            'doc_number' => $num, 'order_id' => 999, 'currency' => 'USD', 'gross_total' => '10.000000',
+            'tax_total' => '0.000000', 'tax_breakdown_json' => '[]', 'payload_json' => $payload,
+            'prev_hash' => $prev, 'entry_hash' => $hash, 'fiscal_status' => 'sealed',
+            'adapter_id' => '', 'adapter_meta_json' => '[]', 'cashier_id' => 1,
+            'created_at_utc' => $year . '-01-01 00:00:00',
+          ));
+          return array((int) $wpdb->insert_id, $hash);
+        };
+        $z = str_repeat('0', 64);
+        list($s1, $sh1) = $ins('fgap_start', 'sale', 2, 'INV-2026-000002', '2026', $z);
+        list($g1, $gh1) = $ins('fgap_sale', 'sale', 1, 'INV-2026-000001', '2026', $z);
+        list($g2, $gh2) = $ins('fgap_sale', 'sale', 3, 'INV-2026-000003', '2026', $gh1);
+        list($c1, $ch1) = $ins('fgap_cn', 'credit_note', 1, 'CN-000001', '2026', $z);
+        list($c2, $ch2) = $ins('fgap_cn', 'credit_note', 3, 'CN-000003', '2026', $ch1);
+        list($y1, $yh1) = $ins('fgap_yr', 'sale', 1, 'INV-2026-000001', '2026', $z);
+        list($y2, $yh2) = $ins('fgap_yr', 'sale', 1, 'INV-2027-000001', '2027', $yh1);
+        list($y3, $yh3) = $ins('fgap_yr', 'sale', 2, 'INV-2026-000002', '2026', $yh2);
+        echo wp_json_encode(array('start' => $s1, 'saleGap' => $g2, 'cnGap' => $c2, 'ids' => array($s1, $g1, $g2, $c1, $c2, $y1, $y2, $y3)));`,
+      ).toString().trim();
+      const gapCheck = JSON.parse(gapCheckJson) as { start: number; saleGap: number; cnGap: number; ids: number[] };
+      createdLedgerIds.push(...gapCheck.ids);
+      expect((await call('fiscal/verify?register_id=fgap_start', undefined, undefined, admin)).json).toEqual({ valid: false, checked: 1, broken_id: gapCheck.start });
+      expect((await call('fiscal/verify?register_id=fgap_sale', undefined, undefined, admin)).json).toEqual({ valid: false, checked: 2, broken_id: gapCheck.saleGap });
+      expect((await call('fiscal/verify?register_id=fgap_cn', undefined, undefined, admin)).json).toEqual({ valid: false, checked: 2, broken_id: gapCheck.cnGap });
+      expect((await call('fiscal/verify?register_id=fgap_yr', undefined, undefined, admin)).json).toEqual({ valid: true, checked: 3, broken_id: null });
+
       // Tamper guard blocks unauthorized sealed financial edits while allowing non-financial updates (notes/status).
       const tamperResult = wp(
         'eval',
@@ -2427,7 +2539,8 @@ describe.skipIf(!url || !token)('sales API', () => {
         },
       );
 
-      // Payment item carrying terminal_tip and surcharge records fee items before balance().
+      // Payment item carrying terminal_tip and surcharge records fee items before balance() and counts terminal_tip in daily tips.
+      const tipsBefore = (await call(`reports/summary?register_id=${register}`, undefined, undefined, admin)).json.totals.tips as number;
       const tipAmt = 2.0;
       const surchargeAmt = 1.5;
       const orderRes = await call(
@@ -2446,6 +2559,8 @@ describe.skipIf(!url || !token)('sales API', () => {
       expect(orderRes.json.total).toBeCloseTo(round2(total + tipAmt + surchargeAmt), 2);
       const feeCount = Number(wp('eval', `$o = wc_get_order(${orderRes.json.id}); echo count($o->get_fees());`).toString().trim());
       expect(feeCount).toBe(2);
+      const tipsAfter = (await call(`reports/summary?register_id=${register}`, undefined, undefined, admin)).json.totals.tips as number;
+      expect(tipsAfter - tipsBefore).toBeCloseTo(tipAmt, 2);
     } finally {
       wp('eval', `global $wpdb; $t = $wpdb->prefix . 'shoptill_fiscal_ledger'; foreach (array(${createdOrders.join(',')}) as $id) { $wpdb->delete($t, array('order_id' => $id)); $o = wc_get_order($id); if ($o) $o->delete(true); }`);
     }

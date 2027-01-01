@@ -15,16 +15,17 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 }
 
 startKiosk();
-startPrefs();
+const prefsReady = startPrefs();
 startRecent();
 
 const root = document.getElementById('app')!;
 render(<App />, root);
 
 restore().then(
-  () => {
+  async () => {
     persist();
     startBackgroundSync();
+    await prefsReady;
     void resumePrinter();
   },
   (e) =>

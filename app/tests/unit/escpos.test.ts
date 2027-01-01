@@ -87,12 +87,56 @@ describe('escposReceipt', () => {
     expect(text).toContain('Handle with care');
   });
 
-  it('marks a copy and a gift receipt', () => {
-    expect(asText(escposReceipt({ ...base, copy: true }, { name: 'X' }))).toContain('COPY');
-    const gift = escposReceipt({ ...base, gift: true }, { name: 'X' });
+  it('marks a copy and a gift receipt, redacting customer, fulfilment, and fiscal blocks on gift receipts', () => {
+    const fiscal = {
+      doc_number: 'INV-2026-000042',
+      entry_hash: 'abcdef0123456789fedcba9876543210',
+      copy_number: 2,
+    };
+    const fullCopy = escposReceipt(
+      {
+        ...base,
+        copy: true,
+        customer: 'Alice Buyer',
+        fulfil: { how: 'deliver', to: ['12 High St'] },
+        fiscal,
+      },
+      { name: 'X' },
+    );
+    const fullCopyText = asText(fullCopy);
+    expect(fullCopyText).toContain('** COPY #2 **');
+    expect(fullCopyText).toContain('Alice Buyer');
+    expect(fullCopyText).toContain('TO DELIVER');
+    expect(fullCopyText).toContain('Fiscal doc');
+    expect(fullCopyText).toContain('INV-2026-000042');
+    expect(fullCopyText).toContain('Hash');
+    expect(fullCopyText).toContain('abcdef0123456789');
+    const hasQrPrefix = (buf: number[]) => buf.some((_, i) => buf[i] === 0x1d && buf[i + 1] === 0x28 && buf[i + 2] === 0x6b);
+    expect(hasQrPrefix(fullCopy)).toBe(true);
+
+    const gift = escposReceipt(
+      {
+        ...base,
+        gift: true,
+        copy: true,
+        customer: 'Alice Buyer',
+        fulfil: { how: 'deliver', to: ['12 High St'] },
+        fiscal,
+      },
+      { name: 'X' },
+    );
     const giftText = asText(gift);
-    expect(giftText).toContain('GIFT RECEIPT');
+    expect(giftText).toContain('** GIFT RECEIPT **');
     expect(giftText).not.toContain('TOTAL');
+    expect(giftText).not.toContain('COPY #2');
+    expect(giftText).not.toContain('Alice Buyer');
+    expect(giftText).not.toContain('TO DELIVER');
+    expect(giftText).not.toContain('12 High St');
+    expect(giftText).not.toContain('Fiscal doc');
+    expect(giftText).not.toContain('INV-2026-000042');
+    expect(giftText).not.toContain('Hash');
+    expect(giftText).not.toContain('abcdef0123456789');
+    expect(hasQrPrefix(gift)).toBe(false);
   });
 
   it('prints fee breakdowns but leaves them off gift receipts', () => {

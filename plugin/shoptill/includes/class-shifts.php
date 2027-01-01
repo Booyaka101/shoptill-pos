@@ -172,10 +172,11 @@ final class Shifts {
 		$counted_cash  = round( (float) $raw_counted, $decimals );
 		$variance_note = sanitize_textarea_field( Plugin::text( $request['variance_note'] ?? '' ) );
 		$denom_json    = is_array( $request['denominations'] ) ? wp_json_encode( $request['denominations'] ) : null;
+		$blind         = rest_sanitize_boolean( $request['blind'] ?? false );
 
 		return Locks::with_keys(
 			array( 'shift_' . $shift_id ),
-			static function () use ( $shift_id, $counted_cash, $variance_note, $denom_json, $decimals ) {
+			static function () use ( $shift_id, $counted_cash, $variance_note, $denom_json, $decimals, $blind ) {
 				global $wpdb;
 				$row = self::load_row( $shift_id );
 				if ( ! $row ) {
@@ -225,7 +226,13 @@ final class Shifts {
 				);
 				update_option( $close_opt, $closes, false );
 
-				return array( 'shift' => self::format_shift( self::load_row( $shift_id ) ) );
+				$shift_payload = self::format_shift( self::load_row( $shift_id ) );
+				if ( $blind && ! current_user_can( 'manage_woocommerce' ) ) {
+					$shift_payload['expected_cash'] = null;
+					$shift_payload['variance']      = null;
+					$shift_payload['blind']         = true;
+				}
+				return array( 'shift' => $shift_payload );
 			}
 		);
 	}

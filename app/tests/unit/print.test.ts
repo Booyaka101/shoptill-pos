@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Receipt } from '../../src/db';
+
+const kvStore = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('../../src/db', () => ({
+  getKv: async (key: string) => kvStore.get(key),
+  setKv: async (key: string, val: unknown) => {
+    kvStore.set(key, val);
+  },
+}));
 import {
   buildCut,
   buildDrawerKick,
@@ -58,6 +66,7 @@ const sampleStore: ThermalStoreInfo = {
 };
 
 beforeEach(() => {
+  kvStore.clear();
   setCurrency(usd);
   setActiveTransport('webusb');
 });
@@ -241,6 +250,44 @@ describe('PrintTransport registry and LAN/browser transport implementations', ()
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ encoding: 'base64', data: 'G0A=' }),
     });
+  });
+
+  it('accepts config.endpoint alias, persists LAN/bridge endpoints for resume(), clears on disconnect(), and rejects non-loopback bridge URLs on resume', async () => {
+    expect(await eposTransport.connect({ endpoint: '192.168.1.50' })).toBe(true);
+    expect(kvStore.get('printUrl:epos')).toBe('https://192.168.1.50/cgi-bin/epos/service.cgi?devid=local_printer&timeout=10000');
+
+    expect(await webPrntTransport.connect({ endpoint: 'http://192.168.1.60' })).toBe(true);
+    expect(kvStore.get('printUrl:webprnt')).toBe('http://192.168.1.60/StarWebPRNT/SendMessage');
+
+    expect(await bridgeTransport.connect({ endpoint: 'http://127.0.0.1:9191/print' })).toBe(true);
+    expect(kvStore.get('printUrl:bridge')).toBe('http://127.0.0.1:9191/print');
+
+    // Simulate reload: fresh module instances resume from persisted IndexedDB endpoints.
+    vi.resetModules();
+    const eposReload = (await import('../../src/print/epos')).eposTransport;
+    const webPrntReload = (await import('../../src/print/webprnt')).webPrntTransport;
+    const bridgeReload = (await import('../../src/print/bridge')).bridgeTransport;
+    expect(await eposReload.resume()).toBe(true);
+    expect(eposReload.status()).toMatchObject({ connected: true, name: 'Epson ePOS (192.168.1.50)' });
+    expect(await webPrntReload.resume()).toBe(true);
+    expect(webPrntReload.status()).toMatchObject({ connected: true, name: 'Star WebPRNT (192.168.1.60)' });
+    expect(await bridgeReload.resume()).toBe(true);
+    expect(bridgeReload.status()).toMatchObject({ connected: true, name: 'Local bridge (127.0.0.1:9191)' });
+
+    // Disconnect clears persisted URL so next reload stays disconnected.
+    await eposReload.disconnect();
+    expect(kvStore.get('printUrl:epos')).toBe('');
+    vi.resetModules();
+    const eposAfterDisconnect = (await import('../../src/print/epos')).eposTransport;
+    expect(await eposAfterDisconnect.resume()).toBe(false);
+    expect(eposAfterDisconnect.status().connected).toBe(false);
+
+    // Invalid or non-loopback persisted bridge URL fails closed on resume().
+    kvStore.set('printUrl:bridge', 'http://evil.example:9191/print');
+    vi.resetModules();
+    const bridgeTampered = (await import('../../src/print/bridge')).bridgeTransport;
+    expect(await bridgeTampered.resume()).toBe(false);
+    expect(bridgeTampered.status().connected).toBe(false);
   });
 
   it('handles WebSerial unsupported, driver_locked, permission_denied, and chunked write', async () => {
