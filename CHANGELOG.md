@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 (2027-01-01)
+
+- Fix LAN and local bridge thermal printer connections across `settings.tsx`, `bridge.ts`, `epos.ts`, `webprnt.ts`, `prefs.ts`, and `main.tsx`: extract a shared `createHttpTransport` lifecycle, accept both `url` and `endpoint`, normalize origin-only `http(s)://` URLs, fix the bridge placeholder to `http://127.0.0.1:9191/print`, disconnect active transports on switch, persist/restore endpoints across reloads, and enforce loopback validation on LocalBridge `resume()` (#25).
+- Enforce `CAP_REFUND` on `/orders/{id}/exchange` in both `Rest::register_routes()` and `Orders::exchange_order()`, honor `refund_method` on downgrade exchanges before defaulting to `cash`, calculate replacement tax in `ExchangeModal` using store tax rules and `customer_tax_exempt` (guarding deleted customers), fix `ExchangeResponse.refund` typing, exclude `META_EXCHANGE_CREDIT` from unrecorded refunds via shared `Reports::refund_paid_back()`, and count `Orders::META_TERMINAL_TIP` in daily tips (#25).
+- Include `terminal_tip` and `surcharge` in `tender.amount` while keeping split-payment remaining balances exact across 0-, 2-, and 3-decimal currencies, attach `taxBreakdown` before auto-printing, redact customer, fulfilment, copy number, fiscal doc, hash, and QR bytes on ESC/POS gift receipts, await `api.reprintOrder()` before printing (with offline fallback), and preserve existing query parameters (such as `?shoptill_app=index`) when opening Customer Display (#25).
+- Honor boolean `blind` in `Shifts::close()` by redacting `expected_cash` and `variance` to `null` (with `blind: true`) in responses for cashiers without `manage_woocommerce`, enforce gapless `seq_no` continuity starting at `1` per `sale:<register>:<year>` and `<doc_type>:<register>` key in `Fiscal::verify()`, and allocate `credit_note_<register>` sequences inside `Fiscal::seal_refund()` (plus sealing on idempotent refund retries in `Rest::change_order()`) so mid-request crashes do not burn or skip sequence numbers (#25).
+
 ## 1.1.0 (2026-12-30)
 
 - Add native WooCommerce Cost of Goods Sold (COGS) core support (`CostOfGoodsSoldController::feature_is_enabled()` / `woocommerce_feature_cost_of_goods_sold_enabled`) alongside WPFactory and SkyVerge cost plugins (#22).
