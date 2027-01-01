@@ -1054,7 +1054,7 @@ final class Rest {
 					wc_get_order_notes( array( 'order_id' => $order->get_id() ) )
 				),
 				'register'            => is_array( $register ) ? $register : null,
-				'customer_tax_exempt' => $order->get_customer_id() > 0 && Orders::is_customer_vat_exempt( new \WC_Customer( $order->get_customer_id() ) ),
+				'customer_tax_exempt' => $order->get_customer_id() > 0 && get_userdata( $order->get_customer_id() ) && Orders::is_customer_vat_exempt( new \WC_Customer( $order->get_customer_id() ) ),
 				'cashier'             => $cashier,
 				'cashier_name'        => $cashier && get_userdata( $cashier ) ? get_userdata( $cashier )->display_name : '',
 				'fiscal'              => Fiscal::order_fiscal( $order ),

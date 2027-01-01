@@ -1226,16 +1226,18 @@ test('a reprint from order history says it is a copy, and a gift receipt leaves 
   await page.getByLabel('Search orders').fill(orderNumber);
   await page.getByRole('button', { name: new RegExp(`#${orderNumber}`) }).click();
   await page.evaluate(() => {
-    const w = window as unknown as { prints: boolean[] };
+    const w = window as unknown as { prints: boolean[]; texts: string[] };
     w.prints = [];
+    w.texts = [];
     window.print = () => {
       w.prints.push(document.documentElement.classList.contains('printing-receipt'));
+      w.texts.push(document.querySelector('#print-root .receipt')?.textContent ?? '');
       dispatchEvent(new Event('afterprint'));
     };
   });
   await modal(page).getByRole('button', { name: 'Reprint' }).dblclick();
   await expect.poll(() => page.evaluate(() => (window as unknown as { prints: boolean[] }).prints)).toEqual([true]);
-  await expect(page.locator('#print-root .receipt')).toContainText('Copy #1');
+  expect(await page.evaluate(() => (window as unknown as { texts: string[] }).texts[0])).toContain('Copy #1');
   await page.evaluate(() => (window.print = () => {}));
   await modal(page).getByRole('button', { name: 'Reprint' }).click();
   await expect(page.locator('#print-root .receipt')).toContainText('Copy #2');
@@ -1572,6 +1574,8 @@ test('connects and resumes LAN printer endpoints, disconnects on switch, and pre
   await expect(page.locator('main.settings')).toContainText('Epson ePOS (192.168.1.50)', { timeout: 10_000 });
 
   await page.getByLabel('Printer connection').selectOption('bridge');
+  await expect(page.getByRole('button', { name: 'Connect printer' })).toBeEnabled();
+  await page.getByLabel('Printer connection').selectOption('epos');
   await expect(page.getByRole('button', { name: 'Connect printer' })).toBeEnabled();
 
   await page.evaluate(() => {
