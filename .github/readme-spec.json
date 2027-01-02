@@ -2,12 +2,12 @@
   "title": "ShopTill",
   "repo_slug": "shoptill-pos",
   "category": "WOOCOMMERCE / POS",
-  "meta_right": "v1.0.0 · PHP / PREACT · GPL-2.0",
+  "meta_right": "v1.2.0 · PHP / PREACT · GPL-2.0",
   "tagline": "Open-source WooCommerce point of sale with a WordPress plugin and offline-capable browser till.",
   "schematic": "web",
   "status": "ok",
   "metrics": [
-    ["RELEASE", "v1.0.0"],
+    ["RELEASE", "v1.2.0"],
     ["COMPATIBILITY", "WP 6.2+ · WC 8.0+"],
     ["STORAGE", "7 custom DB tables"],
     ["TRANSLATIONS", "291 .pot strings"]
@@ -15,7 +15,7 @@
   "buttons": [
     {"label": "INSTALL", "primary": true},
     {"label": "ARCHITECTURE"},
-    {"label": "RELEASE v1.0.0"}
+    {"label": "RELEASE v1.2.0"}
   ],
   "pipeline": [
     {
