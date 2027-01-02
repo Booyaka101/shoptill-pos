@@ -1,5 +1,5 @@
 /**
- * The products this device sells, most recent first — the "Recent" chip's
+ * The products this device sells, most recent first: the "Recent" chip's
  * backing. Watching the cart catches every path that rings something up
  * (taps, scans, weighed labels, restored sales), so nothing has to remember
  * to report in. Per device, like everything else the till keeps about itself.

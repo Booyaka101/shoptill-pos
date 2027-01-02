@@ -8,10 +8,24 @@ import { setScannerLayout, type ScannerLayout } from './barcode';
 import { getKv, setKv } from './db';
 import { setActiveTransport, type CutterMode, type DrawerPin, type EscPosCodepage, type PrintRenderMode, type PrintTransportId } from './print';
 
-export type Accent = 'cyan' | 'violet' | 'magenta' | 'amber' | 'blue';
-export const ACCENTS: Accent[] = ['cyan', 'violet', 'magenta', 'amber', 'blue'];
+export type Accent = 'terracotta' | 'forest' | 'ochre' | 'crimson' | 'graphite';
+export const ACCENTS: Accent[] = ['terracotta', 'forest', 'ochre', 'crimson', 'graphite'];
 
-export const accent = signal<Accent>('cyan');
+const LEGACY_ACCENT_MAP: Record<string, Accent> = {
+  cyan: 'terracotta',
+  violet: 'terracotta',
+  magenta: 'crimson',
+  amber: 'ochre',
+  blue: 'graphite',
+};
+
+function normalizeAccent(value: string | undefined): Accent | null {
+  if (!value) return null;
+  if (ACCENTS.includes(value as Accent)) return value as Accent;
+  return LEGACY_ACCENT_MAP[value] ?? 'terracotta';
+}
+
+export const accent = signal<Accent>('terracotta');
 /** The shop's own hex colour, which wins over the preset when set. */
 export const accentCustom = signal<string | null>(null);
 export const density = signal<'comfortable' | 'compact'>('comfortable');
@@ -64,7 +78,8 @@ export function startPrefs(): Promise<void> {
     getKv<ScannerLayout>('scannerLayout'),
   ])
     .then(([a, custom, d, s, t, b, o, h, w, pt, pe, prm, pcp, pdp, pcut, pfl, ap, sl]) => {
-      if (a) accent.value = a;
+      const normalized = normalizeAccent(a);
+      if (normalized) accent.value = normalized;
       if (typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom)) accentCustom.value = custom;
       if (d) density.value = d;
       if (s !== undefined) sounds.value = s;

@@ -167,8 +167,8 @@ final class App {
 			'scope'            => self::url(),
 			'display'          => 'standalone',
 			'orientation'      => 'any',
-			'background_color' => '#111827',
-			'theme_color'      => '#111827',
+			'background_color' => '#0c0c0d',
+			'theme_color'      => '#0c0c0d',
 			'lang'             => str_replace('_', '-', determine_locale()),
 			// PNGs, because Windows and Android install prompts want real sizes; the SVG stays
 			// for browsers that scale it themselves. The maskable one keeps its contents inside

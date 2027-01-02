@@ -6,6 +6,7 @@ import { listenForScans, SCAN_GAP } from './barcode';
 import { uid } from './cart';
 import { getKv, setKv } from './db';
 import { t } from './i18n';
+import { IconClose } from './icons';
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])';
@@ -107,7 +108,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Com
         <header>
           <h2>{props.title}</h2>
           <button class="icon" aria-label={t('Close')} onClick={props.onClose}>
-            ✕
+            <IconClose />
           </button>
         </header>
         <div class="modal-body">{props.children}</div>
@@ -360,8 +361,8 @@ export function Spinner() {
 
 /**
  * −/+ around whatever sits between them (an editable input, or a plain count).
- * A tap steps once; a press that stays down keeps stepping — one step for the
- * tap, then a step every 110ms — so quantity 12 is one press, not eleven.
+ * A tap steps once; a press that stays down keeps stepping: one step for the
+ * tap, then a step every 110ms, so quantity 12 is one press, not eleven.
  * The live value is read through a ref, so the repeats build on each other
  * rather than the one captured when the press began.
  */

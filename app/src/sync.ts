@@ -88,7 +88,14 @@ export async function restore() {
     getKv<number>('lastSync'),
     getKv<number>('clockSkew'),
   ]);
-  if (savedTheme) theme.value = savedTheme;
+  let storedTheme: string | null = null;
+  try {
+    storedTheme = localStorage.getItem('booyaka:theme');
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+  if (storedTheme === 'light' || storedTheme === 'dark') theme.value = storedTheme;
+  else if (savedTheme) theme.value = savedTheme;
   clockSkew = skew ?? 0;
   await restoreRequestIds().catch(() => {});
   // Kept when signed out too, or the first save would wipe the open sale.

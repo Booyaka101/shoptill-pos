@@ -24,8 +24,20 @@ export const queue = signal<QueuedOrder[]>([]);
 export const online = signal(navigator.onLine);
 export const syncing = signal(false);
 export const lastSync = signal<number | null>(null);
+const THEME_STORAGE_KEY = 'booyaka:theme';
+
+function readInitialTheme(): 'light' | 'dark' | 'system' {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+  return 'system';
+}
+
 export const screen = signal<Screen>('sell');
-export const theme = signal<'light' | 'dark' | 'system'>('system');
+export const theme = signal<'light' | 'dark' | 'system'>(readInitialTheme());
 export const toast = signal<{ text: string; kind: 'info' | 'error'; undo?: () => void } | null>(null);
 /** Orders waiting to be packed: web orders for staff who move them along, and till sales handed over later. */
 export const toPack = signal({ web: 0, later: 0 });
@@ -298,8 +310,15 @@ export function persist() {
   };
   media.addEventListener('change', apply);
   effect(() => {
+    const t = theme.value;
     apply();
-    void setKv('theme', theme.value);
+    try {
+      if (t === 'light' || t === 'dark') localStorage.setItem(THEME_STORAGE_KEY, t);
+      else localStorage.removeItem(THEME_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors in restricted contexts.
+    }
+    void setKv('theme', t);
   });
 }
 

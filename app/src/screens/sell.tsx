@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { Product } from '../api';
 import { cameraScanSupported, listenForScans, scanWithCamera } from '../barcode';
 import { getLocale, normalizeSearch, t } from '../i18n';
+import { IconBarcode } from '../icons';
 import { money } from '../money';
 import { available, canSell, inStock, onBackorder, sell, sellCode } from '../selling';
 import { addedBuzz } from '../sound';
@@ -277,7 +278,7 @@ function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClo
  * the product grid is auto-fill, so it gives the panel room a column at a time. The width is
  * the device's, remembered like the other per-device choices; a double-click or Home takes
  * it back to the default. While it is being dragged the width is written to the style alone,
- * so a hundred pointer moves cost no saves — the one width is kept when the drag lets go.
+ * so a hundred pointer moves cost no saves: the one width is kept when the drag lets go.
  */
 function Divider() {
   const dragging = useRef<{ x: number; w: number } | null>(null);
@@ -308,7 +309,7 @@ function Divider() {
       aria-valuemin={320}
       aria-valuemax={Math.round(most())}
       aria-valuenow={cartWidth.value ?? 400}
-      title="Drag to resize the sale panel — double-click to reset"
+      title="Drag to resize the sale panel - double-click to reset"
       tabIndex={0}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -637,7 +638,7 @@ export function Sell() {
           />
           {cameraScanSupported() && (
             <button class="icon" onClick={() => setCamera(true)} aria-label={t('Scan with camera')} title={t('Scan with camera')}>
-              ⌗
+              <IconBarcode />
             </button>
           )}
           {canEdit && (

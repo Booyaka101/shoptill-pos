@@ -1119,10 +1119,10 @@ export function Orders() {
           {!result && !error && <Spinner />}
           <ul class="order-list">
             {result?.orders.map((o) => (
-              <li key={o.id}>
+              <li key={o.id} class={`order-item status-${o.status}`}>
                 <button class="row-button grow" onClick={() => setOpen(o.id)}>
-                  <strong>#{o.number}</strong>
-                  <span class="muted">{when(o.date)}</span>
+                  <strong class="mono">#{o.number}</strong>
+                  <span class="muted mono">{when(o.date)}</span>
                   <span>{o.customer || t('Walk-in')}</span>
                   <span class="muted">
                     {tn('{n} item', '{n} items', o.item_count)} · {o.payment}
@@ -1130,7 +1130,7 @@ export function Orders() {
                     {o.fulfil && ` · ${o.fulfil === 'collect' ? t('To collect') : t('To deliver')}`}
                   </span>
                   <span class={`status ${o.status}`}>{t(STATUSES[o.status] ?? o.status)}</span>
-                  <strong class="num">
+                  <strong class="num mono">
                     {money(o.total)}
                     {o.refunded > 0 && <small class="error"> −{money(o.refunded)}</small>}
                   </strong>
