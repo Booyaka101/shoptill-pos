@@ -7,7 +7,7 @@ import { db, delKv, delKvIf, forgetUser, getKv, setKv, type QueuedOrder } from '
 import { setMessages } from './i18n';
 import { setCurrency } from './money';
 import { recent } from './recent';
-import { activeShift, boot, cart, lastSync, notify, online, products, productStock, queue, register, stockById, stockHolder, stockSeq, stockUse, syncing, theme, toPack, type SaleLine } from './state';
+import { activeShift, boot, cart, lastSync, notify, online, products, productStock, queue, readStoredTheme, register, stockById, stockHolder, stockSeq, stockUse, syncing, theme, toPack, type SaleLine } from './state';
 import { restoreRequestIds } from './ui';
 
 export const signedIn = signal<boolean | null>(null);
@@ -88,13 +88,8 @@ export async function restore() {
     getKv<number>('lastSync'),
     getKv<number>('clockSkew'),
   ]);
-  let storedTheme: string | null = null;
-  try {
-    storedTheme = localStorage.getItem('booyaka:theme');
-  } catch {
-    // Ignore storage errors in restricted contexts.
-  }
-  if (storedTheme === 'light' || storedTheme === 'dark') theme.value = storedTheme;
+  const storedTheme = readStoredTheme();
+  if (storedTheme) theme.value = storedTheme;
   else if (savedTheme) theme.value = savedTheme;
   clockSkew = skew ?? 0;
   await restoreRequestIds().catch(() => {});

@@ -2363,7 +2363,10 @@ p.saving {
   border-inline-start-color: var(--forest);
 }
 
-.order-list li.status-refunded .row-button,
+.order-list li.status-refunded .row-button {
+  border-inline-start-color: var(--crimson);
+}
+
 .order-list li.failed {
   border-inline-start: 3px solid var(--crimson);
   padding-inline-start: 0.4rem;

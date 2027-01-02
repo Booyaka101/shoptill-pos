@@ -26,18 +26,18 @@ export const syncing = signal(false);
 export const lastSync = signal<number | null>(null);
 const THEME_STORAGE_KEY = 'booyaka:theme';
 
-function readInitialTheme(): 'light' | 'dark' | 'system' {
+export function readStoredTheme(): 'light' | 'dark' | null {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === 'light' || saved === 'dark') return saved;
   } catch {
     // Ignore storage errors in restricted contexts.
   }
-  return 'system';
+  return null;
 }
 
 export const screen = signal<Screen>('sell');
-export const theme = signal<'light' | 'dark' | 'system'>(readInitialTheme());
+export const theme = signal<'light' | 'dark' | 'system'>(readStoredTheme() ?? 'system');
 export const toast = signal<{ text: string; kind: 'info' | 'error'; undo?: () => void } | null>(null);
 /** Orders waiting to be packed: web orders for staff who move them along, and till sales handed over later. */
 export const toPack = signal({ web: 0, later: 0 });
