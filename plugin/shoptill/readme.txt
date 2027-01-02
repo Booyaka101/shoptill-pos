@@ -4,7 +4,7 @@ Tags: point of sale, pos, woocommerce, retail, offline
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -86,6 +86,14 @@ Nothing. This is the free core (including cost-of-goods tracking, ex-tax margin 
 No. ShopTill relies on WooCommerce's native tax engine and order records and is not a certified fiscal cash register under country-specific hardware or cryptographic signing mandates (such as German TSE/KassenSichV, French NF525, Italian RT, or Austrian RKSV).
 
 == Changelog ==
+
+= 1.2.0 =
+
+* Refresh the till UI with the Booyaka v3 design system (Pure Paper light, Crisp Obsidian dark, Signal Terracotta accent) and Shell C sidebar navigation with inline SVG icons.
+* Add a header light/dark theme toggle persisted to `localStorage["booyaka:theme"]` with pre-paint initialization and `?embed=1` chrome hiding.
+* Add a keyboard shortcuts popover (`?`) and `Ctrl+Enter` / `Cmd+Enter` shortcut to charge the active sale when no modal is open.
+* Replace legacy accent presets with `terracotta`, `forest`, `ochre`, `crimson`, and `graphite`, migrating saved legacy names automatically.
+* Switch disabled primary CTAs to flat neutral surfaces, update PWA icons and manifest theme colors to `#0c0c0d` / `#d94e2a`, and align refunded order rows with other order items.
 
 = 1.1.1 =
 
@@ -173,6 +181,9 @@ No. ShopTill relies on WooCommerce's native tax engine and order records and is 
 * First public release: catalogue, selling, payments, receipts, refunds, offline queue, reports with drawer counts, kiosk mode.
 
 == Upgrade Notice ==
+
+= 1.2.0 =
+Refreshes the till with the Booyaka v3 design system, Shell C sidebar navigation, inline SVG icons, header light/dark theme toggle, keyboard shortcuts popover (`?` and `Ctrl+Enter`), and curated accent presets with automatic migration of legacy saved accents.
 
 = 1.1.1 =
 Fixes LAN/bridge thermal printing, exchange authorization and tax/report accounting, terminal tip split math, gift/reprint/auto-print receipts, Customer Display query params, blind shift closes, and gapless fiscal ledger verification.
