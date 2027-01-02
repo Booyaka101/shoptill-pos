@@ -7,7 +7,7 @@ import { db, delKv, delKvIf, forgetUser, getKv, setKv, type QueuedOrder } from '
 import { setMessages } from './i18n';
 import { setCurrency } from './money';
 import { recent } from './recent';
-import { activeShift, boot, cart, lastSync, notify, online, products, productStock, queue, register, stockById, stockHolder, stockSeq, stockUse, syncing, theme, toPack, type SaleLine } from './state';
+import { activeShift, boot, cart, lastSync, notify, online, products, productStock, queue, readStoredTheme, register, stockById, stockHolder, stockSeq, stockUse, syncing, theme, toPack, type SaleLine } from './state';
 import { restoreRequestIds } from './ui';
 
 export const signedIn = signal<boolean | null>(null);
@@ -88,7 +88,9 @@ export async function restore() {
     getKv<number>('lastSync'),
     getKv<number>('clockSkew'),
   ]);
-  if (savedTheme) theme.value = savedTheme;
+  const storedTheme = readStoredTheme();
+  if (storedTheme) theme.value = storedTheme;
+  else if (savedTheme) theme.value = savedTheme;
   clockSkew = skew ?? 0;
   await restoreRequestIds().catch(() => {});
   // Kept when signed out too, or the first save would wipe the open sale.

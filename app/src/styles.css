@@ -1,197 +1,342 @@
+/* ==========================================================================
+   ShopTill POS - Booyaka Design System v3 (Pure Paper / Crisp Obsidian)
+   Shell C: Operational App
+   Palette: Pure Paper (Light) / Crisp Obsidian (Dark) + Signal Terracotta
+   Zero external CDN dependencies.
+   ========================================================================== */
+
 :root {
-  /*
-    The shop skin. Light is the day look; dark is the counter look: a deep space
-    base with a cyan accent and a green money button, tuned for glare and for
-    ten-hour shifts. Translucent panels are reserved for the few surfaces that
-    float (top bar, cart, dialogs); tiles stay solid because a catalogue grid
-    can hold hundreds of them and blur costs battery on tablets.
-  */
-  --bg: #f4f5f8;
-  --bg-glow: none;
-  --panel: #ffffff;
-  --panel-glass: rgb(255 255 255 / 0.78);
-  --text: #0f172a;
-  --muted: #5b6472;
-  --line: #d4dbe6;
-  --line-strong: #94a3b8;
-  --control-border: #64748b;
-  --accent: #0e7490;
-  --accent-text: #ffffff;
-  /* Buttons filled with the accent; white text needs the darker cyan in both themes. */
-  --accent-fill: #0e7490;
-  /* The money button: charge, take payment. */
-  --charge: linear-gradient(135deg, #065f46, #047857);
-  --charge-glow: rgb(16 185 129 / 0.3);
-  /* Text on a danger or warning fill. */
-  --on-fill: #ffffff;
-  --danger: #b91c1c;
-  --ok: #15803d;
-  --warn: #b45309;
-  --tile: #ffffff;
-  --radius: 14px;
-  /* The sale panel's width. Dragged wider or narrower at the till; the stylesheet
-     value is the default a reset goes back to. */
-  --cart-w: 400px;
-  --speed: 140ms;
   color-scheme: light;
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  /* Surfaces & Ink - Pure Paper Light (v3) */
+  --bg: #f8f8f9;
+  --surface: #ffffff;
+  --surface-2: #ffffff;
+  --surface-subtle: #f1f1f3;
+  --surface-hover: #e8e8ec;
+  --border: rgba(15, 15, 20, 0.08);
+  --border-strong: rgba(15, 15, 20, 0.16);
+  --ink: #111113;
+  --ink-2: #52525b;
+  --ink-3: #71717a;
+
+  /* Brand Accent - Signal Terracotta */
+  --accent: #d94e2a;
+  --accent-hover: #c2411f;
+  --accent-soft: rgba(217, 78, 42, 0.10);
+  --accent-ink: #9f3216;
+  --on-accent: #ffffff;
+
+  /* Translucent Semantic Tokens (Light) */
+  --forest: #15803d;
+  --forest-hover: #166534;
+  --forest-soft: rgba(21, 128, 61, 0.10);
+  --forest-ink: #14532d;
+  --on-forest: #ffffff;
+
+  --ochre: #b45309;
+  --ochre-soft: rgba(180, 83, 9, 0.11);
+  --ochre-ink: #78350f;
+
+  --crimson: #dc2626;
+  --crimson-soft: rgba(220, 38, 38, 0.10);
+  --crimson-ink: #991b1b;
+  --on-crimson: #ffffff;
+
+  --steel: #0369a1;
+  --steel-soft: rgba(3, 105, 161, 0.10);
+  --steel-ink: #0c4a6e;
+
+  --pause: #52525b;
+  --pause-soft: #f1f1f3;
+  --pause-ink: #27272a;
+
+  /* Controls & Chrome */
+  --switch-off: #d4d4d8;
+  --switch-thumb: #ffffff;
+  --scrim: rgba(15, 15, 20, 0.34);
+  --photo-scrim-strong: rgba(12, 12, 13, 0.90);
+  --photo-scrim-mid: rgba(12, 12, 13, 0.58);
+  --scrim-price: #a7f3d0;
+
+  /* Elevation & Geometry */
+  --shadow-sm: 0 1px 2px rgba(15, 15, 20, 0.05);
+  --shadow-md: 0 10px 28px rgba(15, 15, 20, 0.10);
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 12px;
+  --topbar-h: 56px;
+  --sidebar-w: 228px;
+  --cart-w: 400px;
+  --speed: 120ms;
+
+  /* Typography */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-prose: ui-serif, Georgia, 'Iowan Old Style', Cambria, serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Compatibility aliases for existing component classes */
+  --panel: var(--surface);
+  --card: var(--surface-2);
+  --tile: var(--surface-2);
+  --text: var(--ink);
+  --muted: var(--ink-2);
+  --line: var(--border);
+  --line-strong: var(--border-strong);
+  --control-border: var(--border-strong);
+  --accent-fill: var(--accent);
+  --accent-text: var(--on-accent);
+  --charge: var(--forest);
+  --on-fill: #ffffff;
+  --danger: var(--crimson);
+  --ok: var(--forest);
+  --warn: var(--ochre);
+
+  accent-color: var(--accent);
+  font-family: var(--font-ui);
   font-size: 16px;
-  color: var(--text);
+  color: var(--ink);
   background: var(--bg);
 }
 
-[data-theme='dark'] {
-  --bg: #060a13;
-  --bg-glow:
-    radial-gradient(1200px 500px at 85% -10%, rgb(34 211 238 / 0.07), transparent 60%),
-    radial-gradient(1000px 600px at -10% 110%, rgb(129 140 248 / 0.06), transparent 55%);
-  --panel: #101725;
-  --panel-glass: rgb(16 23 37 / 0.72);
-  --text: #e8ecf4;
-  --muted: #8d99ad;
-  --line: rgb(148 163 184 / 0.16);
-  --line-strong: rgb(148 163 184 / 0.3);
-  --control-border: rgb(148 163 184 / 0.34);
-  --accent: #22d3ee;
-  --accent-fill: #22d3ee;
-  --accent-text: #04120c;
-  --danger: #f87171;
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --on-fill: #04120c;
-  --tile: #151e31;
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --bg: #0c0c0d;
+    --surface: #131315;
+    --surface-2: #1a1a1d;
+    --surface-subtle: #1f1f23;
+    --surface-hover: #27272c;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --ink: #f4f4f6;
+    --ink-2: #a1a1aa;
+    --ink-3: #7c7c86;
+
+    --accent: #f06a43;
+    --accent-hover: #f5805d;
+    --accent-soft: rgba(240, 106, 67, 0.14);
+    --accent-ink: #ffb39b;
+    --on-accent: #0c0c0d;
+
+    --forest: #34d399;
+    --forest-hover: #4ade80;
+    --forest-soft: rgba(52, 211, 153, 0.13);
+    --forest-ink: #a7f3d0;
+    --on-forest: #0c0c0d;
+
+    --ochre: #fbbf24;
+    --ochre-soft: rgba(251, 191, 36, 0.14);
+    --ochre-ink: #fde68a;
+
+    --crimson: #f87171;
+    --crimson-soft: rgba(248, 113, 113, 0.14);
+    --crimson-ink: #fecaca;
+    --on-crimson: #0c0c0d;
+
+    --steel: #60a5fa;
+    --steel-soft: rgba(96, 165, 250, 0.14);
+    --steel-ink: #bfdbfe;
+
+    --pause: #a1a1aa;
+    --pause-soft: #1f1f23;
+    --pause-ink: #d4d4d8;
+
+    --switch-off: #323238;
+    --switch-thumb: #f4f4f6;
+    --scrim: rgba(0, 0, 0, 0.56);
+    --on-fill: #0c0c0d;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.50);
+  }
+}
+
+html[data-theme='dark'] {
   color-scheme: dark;
+
+  --bg: #0c0c0d;
+  --surface: #131315;
+  --surface-2: #1a1a1d;
+  --surface-subtle: #1f1f23;
+  --surface-hover: #27272c;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --ink: #f4f4f6;
+  --ink-2: #a1a1aa;
+  --ink-3: #7c7c86;
+
+  --accent: #f06a43;
+  --accent-hover: #f5805d;
+  --accent-soft: rgba(240, 106, 67, 0.14);
+  --accent-ink: #ffb39b;
+  --on-accent: #0c0c0d;
+
+  --forest: #34d399;
+  --forest-hover: #4ade80;
+  --forest-soft: rgba(52, 211, 153, 0.13);
+  --forest-ink: #a7f3d0;
+  --on-forest: #0c0c0d;
+
+  --ochre: #fbbf24;
+  --ochre-soft: rgba(251, 191, 36, 0.14);
+  --ochre-ink: #fde68a;
+
+  --crimson: #f87171;
+  --crimson-soft: rgba(248, 113, 113, 0.14);
+  --crimson-ink: #fecaca;
+  --on-crimson: #0c0c0d;
+
+  --steel: #60a5fa;
+  --steel-soft: rgba(96, 165, 250, 0.14);
+  --steel-ink: #bfdbfe;
+
+  --pause: #a1a1aa;
+  --pause-soft: #1f1f23;
+  --pause-ink: #d4d4d8;
+
+  --switch-off: #323238;
+  --switch-thumb: #f4f4f6;
+  --scrim: rgba(0, 0, 0, 0.56);
+  --on-fill: #0c0c0d;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.50);
 }
 
-/*
-  Accent colours a shop can pick in Settings, per device. The cyan above is the
-  default; each accent keeps a fill dark enough to carry white text, and the
-  money button stays green whatever the shop picks — it means one thing.
-*/
-[data-accent='violet'] {
-  --accent: #7c3aed;
-  --accent-fill: #7c3aed;
+/* Booyaka v3 curated instrument accent presets (per device) */
+[data-accent='forest'] {
+  --accent: #15803d;
+  --accent-hover: #166534;
+  --accent-soft: rgba(21, 128, 61, 0.10);
+  --accent-ink: #14532d;
+  --on-accent: #ffffff;
 }
 
-[data-accent='magenta'] {
-  --accent: #be185d;
-  --accent-fill: #be185d;
-}
-
-[data-accent='amber'] {
+[data-accent='ochre'] {
   --accent: #b45309;
-  --accent-fill: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: rgba(180, 83, 9, 0.11);
+  --accent-ink: #78350f;
+  --on-accent: #ffffff;
 }
 
-[data-accent='blue'] {
-  --accent: #2563eb;
-  --accent-fill: #2563eb;
+[data-accent='crimson'] {
+  --accent: #dc2626;
+  --accent-hover: #b91c1c;
+  --accent-soft: rgba(220, 38, 38, 0.10);
+  --accent-ink: #991b1b;
+  --on-accent: #ffffff;
 }
 
-[data-theme='dark'][data-accent='violet'] {
-  --accent: #a78bfa;
-  --accent-fill: #a78bfa;
+[data-accent='graphite'] {
+  --accent: #27272a;
+  --accent-hover: #18181b;
+  --accent-soft: rgba(39, 39, 42, 0.10);
+  --accent-ink: #111113;
+  --on-accent: #ffffff;
 }
 
-[data-theme='dark'][data-accent='magenta'] {
-  --accent: #f472b6;
-  --accent-fill: #f472b6;
+html[data-theme='dark'][data-accent='forest'] {
+  --accent: #34d399;
+  --accent-hover: #4ade80;
+  --accent-soft: rgba(52, 211, 153, 0.14);
+  --accent-ink: #a7f3d0;
+  --on-accent: #0c0c0d;
 }
 
-[data-theme='dark'][data-accent='amber'] {
+html[data-theme='dark'][data-accent='ochre'] {
   --accent: #fbbf24;
-  --accent-fill: #fbbf24;
+  --accent-hover: #fcd34d;
+  --accent-soft: rgba(251, 191, 36, 0.14);
+  --accent-ink: #fde68a;
+  --on-accent: #0c0c0d;
 }
 
-[data-theme='dark'][data-accent='blue'] {
-  --accent: #60a5fa;
-  --accent-fill: #60a5fa;
+html[data-theme='dark'][data-accent='crimson'] {
+  --accent: #f87171;
+  --accent-hover: #fca5a5;
+  --accent-soft: rgba(248, 113, 113, 0.14);
+  --accent-ink: #fecaca;
+  --on-accent: #0c0c0d;
 }
 
-/*
-  The shop's own colour, whatever hex it is. The mixes keep it legible both
-  ways: deepened for the light theme's text, lifted for the dark theme's.
-*/
+html[data-theme='dark'][data-accent='graphite'] {
+  --accent: #d4d4d8;
+  --accent-hover: #f4f4f6;
+  --accent-soft: rgba(212, 212, 216, 0.14);
+  --accent-ink: #f4f4f6;
+  --on-accent: #0c0c0d;
+}
+
+/* Custom shop hex accent */
 [data-accent='custom'] {
-  --accent: color-mix(in srgb, var(--accent-custom, #0e7490) 80%, #04121c);
-  --accent-fill: color-mix(in srgb, var(--accent-custom, #0e7490) 68%, #001018);
+  --accent: color-mix(in srgb, var(--accent-custom, #d94e2a) 84%, #111113);
+  --accent-hover: color-mix(in srgb, var(--accent-custom, #d94e2a) 72%, #111113);
+  --accent-soft: color-mix(in srgb, var(--accent-custom, #d94e2a) 12%, transparent);
+  --accent-ink: color-mix(in srgb, var(--accent-custom, #d94e2a) 76%, #111113);
+  --on-accent: #ffffff;
 }
 
-[data-theme='dark'][data-accent='custom'] {
-  --accent: color-mix(in srgb, var(--accent-custom, #22d3ee) 82%, #eaf6ff);
-  --accent-fill: color-mix(in srgb, var(--accent-custom, #0e7490) 68%, #001018);
-  --accent-text: #ffffff;
+html[data-theme='dark'][data-accent='custom'] {
+  --accent: color-mix(in srgb, var(--accent-custom, #f06a43) 86%, #f4f4f6);
+  --accent-hover: color-mix(in srgb, var(--accent-custom, #f06a43) 76%, #f4f4f6);
+  --accent-soft: color-mix(in srgb, var(--accent-custom, #f06a43) 16%, transparent);
+  --accent-ink: color-mix(in srgb, var(--accent-custom, #f06a43) 62%, #f4f4f6);
+  --on-accent: #0c0c0d;
 }
 
-/*
-  True black, for OLED counters: pure blacks cost no light, so the screen sits
-  quieter in a dim shop and the battery lasts a shift. Applies within the dark
-  theme only; the light theme is untouched.
-*/
-[data-theme='dark'][data-black='true'] {
-  --bg: #000;
-  --bg-glow: none;
-  --panel: #04070d;
-  --panel-glass: rgb(4 7 13 / 0.8);
-  --tile: #090e17;
+/* True black OLED mode (dark theme only, strictly neutral) */
+html[data-theme='dark'][data-black='true'] {
+  --bg: #000000;
+  --surface: #070708;
+  --surface-2: #0e0e10;
+  --surface-subtle: #161618;
+  --surface-hover: #1e1e22;
 }
 
-/* Larger text, for staff who read the till at arm's length: the whole skin is
-   rem-based, so one root size carries it. */
+/* Larger text mode */
 html[data-text='large'] {
   font-size: 17.5px;
 }
 
-/*
-  Solid panels, for older screens and wall-mounted tablets where blur stutters
-  or the glass sits over a busy grid. The token does most of the work; the few
-  explicit blurs switch themselves off too.
-*/
-[data-solid='true'] {
-  --panel-glass: var(--panel);
-}
-
+/* Solid mode keeps everything opaque with zero backdrop blur */
 [data-solid='true'] .topbar,
 [data-solid='true'] .cart,
 [data-solid='true'] .modal,
-[data-solid='true'] .toast {
+[data-solid='true'] .toast,
+[data-solid='true'] .overlay,
+[data-solid='true'] .tile .badge {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-[data-solid='true'] .overlay {
-  background: rgb(3 7 15 / 0.72);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-[data-solid='true'] .tile .badge:not(.out):not(.low):not(.in-sale) {
-  backdrop-filter: none;
-  background: rgb(3 7 15 / 0.75);
-}
+/* --------------------------------------------------------------------------
+   Base Reset & Typography Utilities
+   -------------------------------------------------------------------------- */
 
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 html,
 body,
 #app {
   margin: 0;
+  padding: 0;
   height: 100%;
 }
 
 body {
   -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
   overscroll-behavior: none;
-  background: var(--bg) var(--bg-glow, none);
-  background-attachment: fixed;
-}
-
-/* Thin, unobtrusive scrollbars: the catalogue is scrolled all day. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
 }
 
 button,
@@ -202,64 +347,160 @@ textarea {
   color: inherit;
 }
 
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.88em;
+  padding: 0.08rem 0.35rem;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+kbd {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.muted {
+  color: var(--ink-2);
+}
+
+.small {
+  font-size: 0.84rem;
+}
+
+.error {
+  color: var(--crimson);
+}
+
+.warn {
+  color: var(--ochre);
+}
+
+.grow {
+  flex: 1;
+}
+
+.num {
+  text-align: end;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  unicode-bidi: isolate;
+}
+
+/* --------------------------------------------------------------------------
+   Controls & Buttons (Flat Neutral Disabled State)
+   -------------------------------------------------------------------------- */
+
 button {
   cursor: pointer;
-  border: 1px solid var(--control-border);
-  background: var(--panel);
-  border-radius: var(--radius);
-  padding: 0.6rem 1rem;
-  min-height: 48px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.9rem;
+  min-height: 44px;
   touch-action: manipulation;
-  transition: transform var(--speed), box-shadow var(--speed), background var(--speed), border-color var(--speed);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--speed), background var(--speed), border-color var(--speed), color var(--speed);
 }
 
-/* Every press answers with movement: the finger feels the tap land. */
+button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--ink-3);
+}
+
 button:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.985);
 }
 
-button:disabled {
-  opacity: 0.45;
-  cursor: default;
+/* Flat neutral disabled CTAs (never opacity-faded terracotta/green) */
+button:disabled,
+button.primary:disabled,
+button.charge:disabled,
+button.tab-charge:disabled,
+button.danger:disabled {
+  background: var(--surface-subtle);
+  color: var(--ink-3);
+  border: 1px solid var(--border);
+  opacity: 1;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 button.primary {
-  background: var(--accent-fill);
-  color: var(--accent-text);
-  border-color: transparent;
-  font-weight: 600;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent-fill) 25%, transparent);
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
 }
 
-[data-theme='dark'] button.primary {
-  box-shadow: 0 4px 18px color-mix(in srgb, var(--accent) 22%, transparent);
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 button.danger {
-  color: var(--danger);
-  border-color: var(--danger);
+  color: var(--crimson-ink);
+  background: var(--crimson-soft);
+  border-color: color-mix(in srgb, var(--crimson) 32%, transparent);
+  font-weight: 600;
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--crimson);
+  border-color: var(--crimson);
+  color: var(--on-crimson);
 }
 
 button.big {
-  min-height: 56px;
-  font-size: 1.1rem;
+  min-height: 54px;
+  font-size: 1.05rem;
   width: 100%;
 }
 
 button.link {
   border: 0;
-  background: none;
-  color: var(--accent);
+  background: transparent;
+  color: var(--accent-ink);
   padding: 0.25rem 0.5rem;
-  min-height: 48px;
+  min-height: 44px;
+  box-shadow: none;
+  font-weight: 500;
 }
 
-/* A fingertip-sized hit area for the small inline ones, reaching into the text around them without
-   pushing the rows apart: an absolutely placed pseudo-element is part of its button for hit testing. */
+button.link:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+
 button.link.small {
   position: relative;
   min-height: 0;
-  padding: 0.25rem;
+  padding: 0.15rem 0.35rem;
+  font-size: 0.82rem;
 }
 
 button.link.small::after {
@@ -269,90 +510,162 @@ button.link.small::after {
 }
 
 button.icon {
-  min-width: 48px;
-  min-height: 48px;
-  padding: 0.4rem;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.35rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: none;
+}
+
+.icon-btn:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
+.icon-btn.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent-ink);
 }
 
 input,
 select,
 textarea {
   width: 100%;
-  border: 1px solid var(--control-border);
-  background: var(--panel);
-  border-radius: var(--radius);
-  padding: 0.6rem 0.75rem;
-  min-height: 48px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.75rem;
+  min-height: 44px;
+  font-size: 0.95rem;
+  transition: border-color var(--speed), background var(--speed);
+}
+
+input:hover:not(:disabled),
+select:hover:not(:disabled),
+textarea:hover:not(:disabled) {
+  border-color: var(--ink-3);
 }
 
 input:focus,
 select:focus,
-textarea:focus,
-button:focus-visible {
+textarea:focus {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: -1px;
   border-color: var(--accent);
+  background: var(--surface);
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-inline-end: 2.2rem;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2371717a' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 12px 12px;
+}
+
+[dir='rtl'] select {
+  background-position: left 0.75rem center;
 }
 
 label {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-  font-size: 0.9rem;
-  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
+/* Custom-drawn tactile switch on native checkboxes (zero OS blue chrome) */
 label.check {
   flex-direction: row;
   align-items: center;
-  gap: 0.6rem;
+  justify-content: space-between;
+  gap: 0.75rem;
   min-height: 48px;
-  color: var(--text);
-  white-space: nowrap;
+  color: var(--ink);
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
 }
 
-label.check input {
-  width: 22px;
-  height: 22px;
-  min-height: 0;
+label.check input[type='checkbox'] {
+  order: 2;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 34px;
+  height: 18px;
+  min-height: 18px;
+  padding: 0;
+  margin: 0;
   flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--switch-off);
+  border: 1px solid var(--border-strong);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
 
-.muted {
-  color: var(--muted);
+label.check input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--switch-thumb);
+  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.small {
-  font-size: 0.85rem;
+label.check input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
-.error {
-  color: var(--danger);
+label.check input[type='checkbox']:checked::after {
+  transform: translateX(16px);
 }
 
-.warn {
-  color: var(--warn);
-}
-
-.grow {
-  flex: 1;
-}
-
-.num {
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-  unicode-bidi: isolate;
+label.check input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .form {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 0.85rem;
 }
 
 .inline {
   display: flex;
-  gap: 0.6rem;
+  gap: 0.5rem;
   align-items: flex-end;
 }
 
@@ -360,65 +673,101 @@ label.check input {
   flex: 1;
 }
 
+/* Segmented control */
 .toggle {
   display: inline-flex;
   flex: 0 0 auto !important;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
 }
 
 .toggle button {
-  border-radius: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  border-radius: 4px;
+  min-height: 40px;
+  padding: 0.3rem 0.8rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  box-shadow: none;
 }
 
-.toggle button:first-child {
-  border-start-start-radius: var(--radius);
-  border-end-start-radius: var(--radius);
+.toggle button:hover:not(:disabled) {
+  color: var(--ink);
+  background: transparent;
+  border-color: transparent;
 }
 
-.toggle button:last-child {
-  border-start-end-radius: var(--radius);
-  border-end-end-radius: var(--radius);
+.toggle button.active {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .stepper {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
+}
+
+.stepper button {
+  min-width: 44px;
+  font-family: var(--font-mono);
+  font-weight: 600;
 }
 
 .stepper input {
   text-align: center;
   width: 5rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .stepper span {
-  min-width: 2ch;
+  min-width: 2.5ch;
   text-align: center;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .badge {
-  display: inline-block;
-  font-size: 0.75rem;
-  padding: 0.1rem 0.45rem;
-  border-radius: 999px;
-  background: var(--line);
-  color: var(--text);
-  margin-inline-start: 0.4rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.14rem 0.45rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  border: 1px solid var(--border);
+  margin-inline-start: 0.35rem;
+  white-space: nowrap;
 }
 
 .badge.out {
-  background: var(--danger);
-  color: var(--on-fill);
+  background: var(--crimson-soft);
+  color: var(--crimson-ink);
+  border-color: color-mix(in srgb, var(--crimson) 26%, transparent);
 }
 
 .badge.low {
-  background: var(--warn);
-  color: var(--on-fill);
+  background: var(--ochre-soft);
+  color: var(--ochre-ink);
+  border-color: color-mix(in srgb, var(--ochre) 28%, transparent);
 }
 
 .spinner {
   display: inline-block;
-  width: 1em;
-  height: 1em;
+  width: 0.95em;
+  height: 0.95em;
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
@@ -432,28 +781,44 @@ label.check input {
   }
 }
 
-/* Login and register picker */
+/* --------------------------------------------------------------------------
+   Login & Register Picker
+   -------------------------------------------------------------------------- */
+
 .login {
   display: grid;
   place-items: center;
   min-height: 100%;
+  background: var(--bg);
   padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
 }
 
 .login form,
 .login .form {
   width: min(420px, 100%);
-  background: var(--panel);
-  padding: 2rem;
-  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  padding: 1.75rem;
+  border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  box-shadow: 0 10px 40px rgb(0 0 0 / 0.08);
+  box-shadow: var(--shadow-md);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
 }
 
 .login h1 {
   margin: 0;
+  font-size: 1.35rem;
+  font-weight: 650;
+  letter-spacing: -0.025em;
 }
 
 .password-field {
@@ -468,118 +833,389 @@ label.check input {
 
 .password-field button {
   flex: 0 0 auto;
-  padding-inline: 0.75rem;
+  padding-inline: 0.8rem;
 }
 
-/* Shell */
-.app {
+/* --------------------------------------------------------------------------
+   Shell C: Single Sidebar + 56px Page Head + Workspace
+   -------------------------------------------------------------------------- */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.sidebar {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  min-height: 0;
+  background: var(--surface);
+  border-inline-end: 1px solid var(--border);
+  overflow-y: auto;
 }
 
-/* The bar floats over the shop: glass, blur, no heavy seam. */
-.topbar {
+.sidebar-brand {
+  height: var(--topbar-h);
+  padding: 0 16px;
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: max(0.5rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) 0.5rem max(0.75rem, env(safe-area-inset-left));
-  background: var(--panel-glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--line);
-  position: relative;
-  z-index: 4;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  min-width: 0;
 }
 
-.topbar nav {
-  display: flex;
-  gap: 0.25rem;
-  flex: 1;
+.brand-mark {
+  display: block;
+  color: var(--ink);
+  flex-shrink: 0;
 }
 
-.topbar nav button {
-  border: 0;
-  background: none;
-  border-radius: 999px;
-  padding-inline: 1rem;
+.brand-name {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.topbar nav button.active {
-  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
-  color: var(--accent);
+.brand-ver {
+  margin-inline-start: auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--ink-3);
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-.topbar nav button.badge {
-  align-self: center;
-  min-width: 48px;
-  min-height: 48px;
-  padding: 0 0.65rem;
-  margin-inline-start: 0.15rem;
-  background: var(--line);
+.sidebar-group {
+  padding: 14px 10px 8px;
+}
+
+.sidebar-group-title {
+  margin: 0 0 6px;
+  padding: 0 8px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-3);
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-item {
+  width: 100%;
+  flex: 1;
+  min-height: 40px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: start;
+  box-shadow: none;
+}
+
+.sidebar-item:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: transparent;
+  color: var(--ink);
+}
+
+.sidebar-item.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.nav-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.nav-svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.sidebar-item.active .nav-svg {
+  color: var(--accent);
+}
+
+.sidebar-row .pack-badge {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 7px;
+  margin: 0;
+  background: var(--ochre-soft);
+  color: var(--ochre-ink);
+  border: 1px solid color-mix(in srgb, var(--ochre) 28%, transparent);
+  box-shadow: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-.register-name {
-  color: var(--muted);
-  font-size: 0.9rem;
+.sidebar-bottom {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.sidebar-meta {
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.sidebar-meta-k {
+  color: var(--ink-3);
+}
+
+.sidebar-meta-v {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-credit {
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.ops-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.topbar.page-head {
+  height: var(--topbar-h);
+  padding: 0 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  position: relative;
+  z-index: 4;
+}
+
+.page-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.register-name.page-sub {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .status-pill {
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  font-size: 0.9rem;
-  min-height: 48px;
-  padding: 0.3rem 0.85rem;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 34px;
+  padding: 0 10px;
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  border: 1px solid var(--border);
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+.status-pill:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.status-pill.user-pill svg {
+  color: var(--ink-3);
 }
 
 .status-pill .dot {
-  width: 0.6rem;
-  height: 0.6rem;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: currentColor;
+  flex-shrink: 0;
 }
 
 .status-pill.ok {
-  color: var(--ok);
+  background: var(--forest-soft);
+  color: var(--forest-ink);
+  border-color: color-mix(in srgb, var(--forest) 24%, transparent);
+}
+
+.status-pill.ok .dot {
+  background: var(--forest);
 }
 
 .status-pill.off {
-  color: var(--warn);
+  background: var(--ochre-soft);
+  color: var(--ochre-ink);
+  border-color: color-mix(in srgb, var(--ochre) 28%, transparent);
+}
+
+.status-pill.off .dot {
+  background: var(--ochre);
 }
 
 .status-pill.bad {
-  color: var(--danger);
+  background: var(--crimson-soft);
+  color: var(--crimson-ink);
+  border-color: color-mix(in srgb, var(--crimson) 26%, transparent);
 }
 
-/* Sell */
+.status-pill.bad .dot {
+  background: var(--crimson);
+}
+
+.workspace-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Keyboard shortcuts popover */
+.shortcuts-popover {
+  position: fixed;
+  inset-inline-end: 16px;
+  top: 62px;
+  width: 296px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-md);
+  z-index: 55;
+}
+
+.shortcuts-popover h2 {
+  margin: 0 0 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.shortcut-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+/* --------------------------------------------------------------------------
+   Sell Screen (Product Grid + Docked Active Cart Inspector)
+   -------------------------------------------------------------------------- */
+
 .sell {
   flex: 1;
   display: grid;
-  /* The products give the sale panel its room: the grid's columns are auto-fill,
-     so they give back a column at a time as the panel is dragged wider. */
   grid-template-columns: minmax(0, 1fr) 12px minmax(min(320px, 100%), var(--cart-w));
   min-height: 0;
 }
 
-/* The handle between the products and the sale. A thin grip with a generous hit
-   area reaching past its 12px track, so a hurried drag still lands on it. */
 .divider {
   position: relative;
   touch-action: none;
+  background: var(--bg);
 }
 
 .divider::before {
   content: '';
   position: absolute;
-  inset: 0 -8px;
+  inset: 0 -6px;
   cursor: col-resize;
 }
 
@@ -589,25 +1225,23 @@ label.check input {
   top: 0;
   bottom: 0;
   left: 50%;
-  width: 3px;
+  width: 1px;
   transform: translateX(-50%);
-  border-radius: 3px;
-  background: var(--line-strong);
-  transition: background var(--speed), box-shadow var(--speed);
+  background: var(--border-strong);
+  transition: background var(--speed), width var(--speed);
 }
 
 .divider:hover::after,
 .divider.active::after,
 .divider:focus-visible::after {
+  width: 3px;
   background: var(--accent);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .divider:focus-visible {
   outline: none;
 }
 
-/* While the panel is being dragged, nothing selects and everything points the same way. */
 body.dragging-cart {
   cursor: col-resize;
   user-select: none;
@@ -617,41 +1251,58 @@ body.dragging-cart {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 0.75rem 0.75rem max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+  padding: 0.75rem 0.75rem max(0.75rem, env(safe-area-inset-bottom)) 0.85rem;
   gap: 0.6rem;
 }
 
 .search-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.45rem;
   align-items: center;
+}
+
+.search-bar input[type='search'] {
+  flex: 1 1 200px;
+  background: var(--surface);
 }
 
 .chips {
   display: flex;
-  gap: 0.4rem;
+  gap: 0.35rem;
   overflow-x: auto;
-  padding-bottom: 0.2rem;
+  padding-bottom: 0.15rem;
 }
 
 .chip {
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   white-space: nowrap;
-  min-height: 48px;
-  padding: 0.3rem 1rem;
-  background: var(--panel);
+  min-height: 40px;
+  padding: 0.3rem 0.85rem;
+  font-size: 0.86rem;
+  font-weight: 500;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  box-shadow: none;
+}
+
+.chip:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
 }
 
 .chip.active,
-.toggle button.active,
 .tabs button.active,
 .method.active,
-.cart-tools button.active {
-  background: var(--accent-fill);
-  color: var(--accent-text);
-  border-color: var(--accent-fill);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-fill) 35%, transparent), 0 4px 14px color-mix(in srgb, var(--accent-fill) 18%, transparent);
+.cart-tools button.active,
+.tips .quick button.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 600;
+  box-shadow: none;
 }
 
 .grid-scroll {
@@ -674,9 +1325,9 @@ body.dragging-cart {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   grid-auto-rows: max-content;
-  gap: 0.7rem;
+  gap: 0.65rem;
   align-content: start;
-  padding: 0.15rem 0.2rem 0.75rem;
+  padding: 0.1rem 0.15rem 0.75rem;
 }
 
 .grid.is-virtual {
@@ -686,32 +1337,25 @@ body.dragging-cart {
   transform: translateY(var(--grid-y, 0px));
 }
 
-/* Compact tiles: more of the catalogue on screen at once, for shops with big lists
-   or small counters. Comfortable (above) stays the default. */
 [data-density='compact'] .grid {
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 0.5rem;
+  gap: 0.45rem;
 }
 
 [data-density='compact'] .tile {
-  min-height: 120px;
+  min-height: 118px;
 }
 
 [data-density='compact'] .tile.text {
-  min-height: 84px;
+  min-height: 82px;
 }
 
 [data-density='compact'] .tile.text .name {
-  font-size: 0.95rem;
+  font-size: 0.9rem;
   padding-top: 0.55rem;
 }
 
-/*
-  A tile is a card: square, the photo filling it, the name and price riding on a
-  gradient so they stay legible over any product photo. A photo grows slightly
-  under the finger and the card answers the press, so tapping a busy grid feels
-  precise rather than mushy.
-*/
+/* Product Tiles - Crisp v3 elevated cards */
 .tile {
   position: relative;
   display: flex;
@@ -721,11 +1365,28 @@ body.dragging-cart {
   text-align: start;
   padding: 0;
   overflow: hidden;
-  background: var(--tile);
-  min-height: 150px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-height: 148px;
   aspect-ratio: 1 / 1;
-  border: 1px solid var(--control-border);
-  box-shadow: 0 2px 10px rgb(2 6 17 / 0.12);
+  box-shadow: var(--shadow-sm);
+}
+
+.tile:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.tile:disabled {
+  background: var(--surface-subtle);
+  color: var(--ink-3);
+  border-color: var(--border);
+  opacity: 1;
+}
+
+.tile:disabled img {
+  filter: grayscale(0.65) opacity(0.5);
 }
 
 .tile:not(.text) img {
@@ -735,24 +1396,24 @@ body.dragging-cart {
   height: 100%;
   aspect-ratio: auto;
   object-fit: cover;
-  background: var(--panel);
-  transition: transform 220ms ease;
+  background: var(--surface-subtle);
+  transition: transform 200ms ease;
 }
 
 .tile:not(:disabled):hover img {
-  transform: scale(1.05);
+  transform: scale(1.04);
 }
 
 .tile.restock {
-  opacity: 0.65;
+  border-style: dashed;
+  border-color: var(--ochre);
 }
 
-/* The scrim the name and price sit on. */
 .tile:not(.text)::before {
   content: '';
   position: absolute;
-  inset: 35% 0 0;
-  background: linear-gradient(to top, rgb(3 7 15 / 0.94) 45%, rgb(3 7 15 / 0.7) 78%, transparent);
+  inset: 38% 0 0;
+  background: linear-gradient(to top, var(--photo-scrim-strong) 42%, var(--photo-scrim-mid) 78%, transparent);
   z-index: 1;
 }
 
@@ -760,13 +1421,12 @@ body.dragging-cart {
 .tile:not(.text) .price {
   position: relative;
   z-index: 2;
-  color: #fff;
-  text-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
+  color: #f4f4f6;
 }
 
 .tile .name {
   padding: 0.4rem 0.6rem 0;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 600;
   line-height: 1.2;
   display: -webkit-box;
@@ -775,67 +1435,78 @@ body.dragging-cart {
   overflow: hidden;
 }
 
-/* Without a photo the name is what the cashier reads, so it gets the space. */
 .tile.text {
   aspect-ratio: auto;
-  min-height: 116px;
+  min-height: 112px;
   justify-content: flex-start;
 }
 
 .tile.text .name {
-  padding: 0.8rem 0.7rem 0;
-  font-size: 1.05rem;
-  font-weight: 650;
+  padding: 0.75rem 0.65rem 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tile.text:disabled .name,
+.tile.text:disabled .price {
+  color: var(--ink-3);
 }
 
 .tile .price {
-  padding: 0.25rem 0.6rem 0.6rem;
-  font-weight: 700;
+  padding: 0.25rem 0.6rem 0.55rem;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  font-size: 0.88rem;
+  font-weight: 700;
   margin-top: auto;
+  color: var(--ink);
 }
 
 .tile:not(.text) .price {
-  color: #a7f3d0;
+  color: var(--scrim-price);
 }
 
 .tile .badge {
   position: absolute;
-  top: 0.45rem;
-  inset-inline-end: 0.45rem;
+  top: 0.4rem;
+  inset-inline-end: 0.4rem;
   z-index: 3;
-  backdrop-filter: blur(6px);
-  background: rgb(3 7 15 / 0.55);
-  color: #fff;
-  border: 1px solid rgb(255 255 255 / 0.18);
+  margin: 0;
+  font-size: 0.68rem;
+  padding: 0.12rem 0.4rem;
 }
 
-.tile .badge.out {
-  background: var(--danger);
-  color: var(--on-fill);
+.tile:not(.text) .badge {
+  background: rgba(12, 12, 13, 0.82);
+  color: #f4f4f6;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.tile:not(.text) .badge.out {
+  background: var(--crimson);
+  color: var(--on-crimson);
   border-color: transparent;
 }
 
-.tile .badge.low {
-  background: var(--warn);
-  color: var(--on-fill);
+.tile:not(.text) .badge.low {
+  background: var(--ochre);
+  color: #ffffff;
   border-color: transparent;
 }
 
-/* How many are already on the sale, top-start so the stock badge keeps its corner.
-   It appears with a pop, so a tap or a scan visibly lands on the grid too. */
 .tile .badge.in-sale {
-  inset-inline-start: 0.45rem;
+  inset-inline-start: 0.4rem;
   inset-inline-end: auto;
-  background: var(--accent-fill);
-  color: var(--accent-text);
+  background: var(--accent);
+  color: var(--on-accent);
   border-color: transparent;
-  animation: pop-in 220ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+  animation: pop-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1.3);
 }
 
 @keyframes pop-in {
   from {
-    transform: scale(0.6);
+    transform: scale(0.75);
     opacity: 0;
   }
 }
@@ -843,33 +1514,33 @@ body.dragging-cart {
 .tile.text .badge {
   position: static;
   align-self: flex-start;
-  margin: -0.3rem 0.6rem 0.5rem;
+  margin: 0 0.65rem 0.5rem;
 }
 
 .tile.text .badge.in-sale {
-  margin-top: 0.5rem;
-  align-self: flex-start;
+  margin-top: 0.45rem;
+  margin-bottom: -0.2rem;
 }
 
 .empty {
   grid-column: 1 / -1;
   text-align: center;
-  padding: 2rem;
+  padding: 2rem 1rem;
+  color: var(--ink-3);
+  font-size: 0.9rem;
 }
 
+/* Active Cart Panel (Docked Right Inspector) */
 .cart {
   display: flex;
   flex-direction: column;
-  background: var(--panel-glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-inline-start: 1px solid var(--line);
+  background: var(--surface);
+  border-inline-start: 1px solid var(--border);
   min-height: 0;
   padding: 0.75rem max(0.75rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) 0.75rem;
-  gap: 0.5rem;
+  gap: 0.55rem;
 }
 
-/* The collapsed-sheet tab, which only the phone layout shows. */
 .cart-tab {
   display: none;
 }
@@ -877,12 +1548,20 @@ body.dragging-cart {
 .cart-head {
   display: flex;
   justify-content: space-between;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 0.45rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border);
 }
 
 .customer-button {
   flex: 1;
   text-align: start;
+  font-weight: 500;
+  font-size: 0.9rem;
+  background: var(--bg);
+  border-color: var(--border);
+  box-shadow: none;
 }
 
 .lines {
@@ -894,20 +1573,15 @@ body.dragging-cart {
 }
 
 .lines li {
-  border-bottom: 1px solid var(--line);
-  animation: line-in 220ms ease;
+  border-bottom: 1px solid var(--border);
+  animation: line-in 200ms ease;
 }
 
-/* A new line announces itself: it slides in under the last one and glows
-   briefly, so a tap or a scan visibly landed even mid-conversation. */
 @keyframes line-in {
   from {
     opacity: 0;
-    transform: translateY(-6px);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-  60% {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    transform: translateY(-4px);
+    background: var(--accent-soft);
   }
   to {
     opacity: 1;
@@ -917,12 +1591,12 @@ body.dragging-cart {
 }
 
 .cart-tab .tab-info.pop strong {
-  animation: count-pop 350ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+  animation: count-pop 280ms cubic-bezier(0.2, 0.9, 0.3, 1.3);
 }
 
 @keyframes count-pop {
   40% {
-    transform: scale(1.35);
+    transform: scale(1.22);
   }
 }
 
@@ -931,32 +1605,71 @@ body.dragging-cart {
   width: 100%;
   border: 0;
   border-radius: 0;
-  background: none;
+  background: transparent;
   text-align: start;
-  gap: 0.5rem;
-  padding: 0.6rem 0.2rem;
+  gap: 0.55rem;
+  padding: 0.6rem 0.25rem;
   align-items: center;
+  box-shadow: none;
 }
 
-/* The product's photo beside the line, so a long sale reads at a glance. */
+.line:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
 .line img {
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   flex: 0 0 auto;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   object-fit: cover;
-  background: var(--panel);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
 }
 
 .line .qty {
-  color: var(--muted);
-  min-width: 2.5ch;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  min-width: 2.6ch;
 }
 
 .line .desc {
   flex: 1;
   display: flex;
   flex-direction: column;
+  font-size: 0.9rem;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.line small,
+.order-detail small {
+  display: block;
+  color: var(--ink-3);
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.line .saving {
+  color: var(--forest);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.line .amount {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.line-preview {
+  margin: 0;
 }
 
 .fulfilment {
@@ -988,83 +1701,102 @@ body.dragging-cart {
   margin-bottom: 0.5rem;
 }
 
-.line small,
-.order-detail small {
-  display: block;
-  color: var(--muted);
-}
-
-.line .saving {
-  color: var(--ok);
-}
-
-.line .amount {
-  font-variant-numeric: tabular-nums;
-}
-
 .cart-tools {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 0.35rem;
+  gap: 0.3rem;
 }
 
 .cart-tools button {
-  padding: 0.4rem;
-  font-size: 0.9rem;
-  min-height: 48px;
+  padding: 0.35rem 0.45rem;
+  font-size: 0.82rem;
+  font-weight: 500;
+  min-height: 42px;
+  box-shadow: none;
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.cart-tools button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
 }
 
 .totals {
   display: grid;
   grid-template-columns: 1fr auto;
   margin: 0;
-  gap: 0.2rem 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+  gap: 0.22rem 0.6rem;
+  font-size: 0.88rem;
+}
+
+.totals dt {
+  color: var(--ink-2);
 }
 
 .totals dd {
   margin: 0;
   text-align: end;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   unicode-bidi: isolate;
+  color: var(--ink);
 }
 
 .totals .grand {
-  font-size: clamp(1.2rem, 3.2vw, 1.55rem);
-  font-weight: 750;
-  padding-top: 0.3rem;
-  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.18rem, 3vw, 1.5rem);
+  font-weight: 700;
+  color: var(--ink);
+  padding-top: 0.4rem;
+  margin-top: 0.2rem;
+  border-top: 1px solid var(--border);
 }
 
 .totals .grand dd {
-  letter-spacing: -0.01em;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
-/* The total answers when it changes, the way the item count on the phone's tab does. */
 .totals dd.grand.pop {
-  animation: count-pop 350ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+  animation: count-pop 280ms cubic-bezier(0.2, 0.9, 0.3, 1.3);
 }
 
 .totals .tax-sum {
   display: none;
 }
 
-/* The money button: the one control a customer could point at from the door. */
+/* Primary Charge CTA - Crisp Forest green for immediate money-action distinction */
 .charge {
-  min-height: 64px;
-  font-size: 1.3rem;
-  letter-spacing: 0.01em;
-  background: var(--charge);
-  border: 0;
-  color: #fff;
+  min-height: 60px;
+  font-size: 1.18rem;
+  letter-spacing: -0.01em;
+  background: var(--forest);
+  border: 1px solid var(--forest);
+  color: var(--on-forest);
   font-weight: 700;
-  box-shadow: 0 8px 24px var(--charge-glow), inset 0 1px 0 rgb(255 255 255 / 0.25);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+  font-variant-numeric: tabular-nums;
 }
 
-.charge:not(:disabled):hover {
-  filter: brightness(1.06);
+button.primary.charge {
+  background: var(--forest);
+  border-color: var(--forest);
+  color: var(--on-forest);
 }
 
-/* Dialogs */
+button.primary.charge:hover:not(:disabled) {
+  background: var(--forest-hover);
+  border-color: var(--forest-hover);
+}
+
+/* --------------------------------------------------------------------------
+   Dialogs & Modals
+   -------------------------------------------------------------------------- */
+
 .overlay {
   position: fixed;
   top: var(--vvo, 0px);
@@ -1072,12 +1804,10 @@ body.dragging-cart {
   right: 0;
   height: var(--vvh, 100dvh);
   bottom: auto;
-  background: rgb(3 7 15 / 0.55);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: var(--scrim);
   display: grid;
   place-items: center;
-  z-index: 10;
+  z-index: 40;
   padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
   animation: fade var(--speed) ease;
 }
@@ -1087,20 +1817,20 @@ body.dragging-cart {
 }
 
 .modal {
-  background: var(--panel);
-  border: 1px solid var(--line-strong);
-  border-radius: 20px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
   width: min(480px, 100%);
   max-height: calc(var(--vvh, 100dvh) - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  box-shadow: 0 24px 80px rgb(2 6 17 / 0.5);
-  animation: pop 200ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  box-shadow: var(--shadow-md);
+  animation: pop 160ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
 }
 
 @keyframes pop {
   from {
-    transform: scale(0.95) translateY(8px);
+    transform: scale(0.97) translateY(6px);
     opacity: 0;
   }
 }
@@ -1136,18 +1866,22 @@ p.saving {
 }
 
 .modal header {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--border);
 }
 
 .modal header h2 {
   flex: 1;
   margin: 0;
-  font-size: 1.15rem;
+  font-size: 1.05rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
 }
 
 .modal footer {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--border);
   justify-content: flex-end;
+  background: var(--surface);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
 .modal-body {
@@ -1165,6 +1899,14 @@ p.saving {
   gap: 0.75rem;
   width: 100%;
   text-align: start;
+  box-shadow: none;
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.row-button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
 }
 
 .row-button > span:first-child {
@@ -1178,7 +1920,7 @@ p.saving {
 }
 
 .row-button button.link {
-  min-height: 48px;
+  min-height: 44px;
 }
 
 .customer-row {
@@ -1190,7 +1932,7 @@ p.saving {
 .variation-list {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
 .quick {
@@ -1202,19 +1944,25 @@ p.saving {
 .quick button {
   flex: 1;
   min-width: 5rem;
-  min-height: 52px;
+  min-height: 48px;
   font-weight: 600;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
 }
 
 .camera {
   width: 100%;
   border-radius: var(--radius);
-  background: #000;
+  background: #000000;
 }
 
-/* Tips: the preset chips on the charge screen. */
+/* --------------------------------------------------------------------------
+   Checkout & Keypad
+   -------------------------------------------------------------------------- */
+
 .tips {
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.4rem;
 }
 
 .tips > p,
@@ -1231,10 +1979,10 @@ p.saving {
 }
 
 .adapter-panel {
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 0.75rem;
-  background: var(--card);
+  padding: 0.85rem;
+  background: var(--surface);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -1244,8 +1992,8 @@ p.saving {
   display: flex;
   justify-content: center;
   padding: 0.5rem;
-  background: #fff;
-  border-radius: 8px;
+  background: #ffffff;
+  border-radius: var(--radius-sm);
 }
 
 .adapter-qr svg {
@@ -1254,7 +2002,6 @@ p.saving {
   display: block;
 }
 
-/* Checkout */
 .checkout {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1270,15 +2017,16 @@ p.saving {
 }
 
 .checkout-summary {
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
-  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.75rem;
 }
 
 .checkout-summary summary {
   cursor: pointer;
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   display: flex;
   justify-content: space-between;
   gap: 0.5rem;
@@ -1288,11 +2036,11 @@ p.saving {
   list-style: none;
   margin: 0.5rem 0 0;
   padding: 0.5rem 0 0;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
 }
 
 .checkout-summary li {
@@ -1308,19 +2056,27 @@ p.saving {
 }
 
 .method {
-  min-height: 56px;
+  min-height: 52px;
   font-weight: 600;
+  box-shadow: none;
 }
 
 .due {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  font-size: 1.1rem;
+  font-size: 1rem;
+  padding: 0.55rem 0.75rem;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 
 .due strong {
-  font-size: clamp(1.35rem, 4vw, 2rem);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.3rem, 3.8vw, 1.85rem);
+  color: var(--ink);
 }
 
 .tenders {
@@ -1333,26 +2089,26 @@ p.saving {
   display: flex;
   gap: 0.5rem;
   justify-content: space-between;
-  padding: 0.3rem 0;
-  border-bottom: 1px solid var(--line);
+  align-items: center;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.88rem;
 }
 
 .entry {
   direction: ltr;
-  font-size: clamp(1.35rem, 4vw, 2.2rem);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.35rem, 4vw, 2.15rem);
   font-weight: 700;
   text-align: right;
-  padding: 0.5rem 0.9rem;
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
-  font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--panel) 60%, transparent);
-  box-shadow: inset 0 2px 12px rgb(2 6 17 / 0.14);
-}
-
-[data-theme='dark'] .entry {
-  color: var(--accent);
-  text-shadow: 0 0 14px color-mix(in srgb, var(--accent) 35%, transparent);
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
 }
 
 .keypad {
@@ -1362,20 +2118,24 @@ p.saving {
   gap: 0.4rem;
 }
 
-/* Keys with a physical feel: a lip under the face, and the press seats the key. */
 .keypad button {
-  min-height: 58px;
-  font-size: 1.4rem;
-  border-bottom-width: 3px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 92%, #fff 8%), var(--panel));
+  min-height: 56px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.3rem;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  box-shadow: var(--shadow-sm);
 }
 
-[data-theme='dark'] .keypad button {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 80%, #fff 6%), var(--panel));
+.keypad button:hover:not(:disabled) {
+  background: var(--surface-subtle);
 }
 
 .keypad button:active:not(:disabled) {
-  transform: translateY(2px);
+  transform: translateY(1px);
   border-bottom-width: 1px;
 }
 
@@ -1383,37 +2143,44 @@ p.saving {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.55rem;
 }
 
 .change {
-  font-size: 1.4rem;
+  font-size: 1.2rem;
   margin: 0;
 }
 
 .change strong {
-  font-size: clamp(1.5rem, 4.5vw, 2.6rem);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.5rem, 4.5vw, 2.5rem);
   display: block;
   text-align: center;
-  animation: pop-in 300ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+  color: var(--forest);
+  animation: pop-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1.3);
 }
+
+/* --------------------------------------------------------------------------
+   Receipt (always crisp black on white paper)
+   -------------------------------------------------------------------------- */
 
 .receipt-preview {
-  background: #fff;
-  color: #000;
+  background: #ffffff;
+  color: #000000;
   padding: 1rem;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   max-height: 45vh;
   overflow-y: auto;
-  border: 1px solid var(--line);
+  border: 1px solid var(--border-strong);
 }
 
-/* Receipt, on screen and on paper */
 .receipt {
-  font-family: ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   line-height: 1.35;
-  color: #000;
+  color: #000000;
   width: 72mm;
   margin: 0 auto;
 }
@@ -1462,7 +2229,7 @@ p.saving {
 
 .receipt .sub {
   padding-inline-start: 1em;
-  color: #333;
+  color: #333333;
 }
 
 .receipt .row.sub {
@@ -1476,7 +2243,7 @@ p.saving {
 
 .receipt hr {
   border: 0;
-  border-top: 1px dashed #000;
+  border-top: 1px dashed #000000;
   margin: 0.4rem 0;
 }
 
@@ -1532,37 +2299,44 @@ p.saving {
   display: none;
 }
 
-/* Orders, reports, settings */
+/* --------------------------------------------------------------------------
+   Orders, Reports & Settings
+   -------------------------------------------------------------------------- */
+
 .orders,
 .reports,
 .settings {
   flex: 1;
   overflow-y: auto;
-  padding: 0.75rem max(1rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: 1rem max(1.25rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) 1.25rem;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.85rem;
 }
 
 .banner {
-  border: 1px solid var(--warn);
-  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
-  color: var(--text);
-  border-radius: var(--radius);
-  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--ochre);
+  background: var(--ochre-soft);
+  color: var(--ochre-ink);
+  border-radius: var(--radius-sm);
+  padding: 0.7rem 0.95rem;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.35rem;
+  font-size: 0.9rem;
 }
 
 .banner.error {
-  border-color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+  border-inline-start-color: var(--crimson);
+  background: var(--crimson-soft);
+  color: var(--crimson-ink);
 }
 
 .tabs {
   display: flex;
-  gap: 0.4rem;
+  gap: 0.35rem;
+  flex-wrap: wrap;
 }
 
 .order-list {
@@ -1571,18 +2345,40 @@ p.saving {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.35rem;
 }
 
 .order-list li {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.45rem;
   align-items: center;
 }
 
+/* 3px semantic left accent bars on order & queue rows */
+.order-list li.order-item .row-button {
+  border-inline-start: 3px solid var(--border-strong);
+}
+
+.order-list li.status-completed .row-button {
+  border-inline-start-color: var(--forest);
+}
+
+.order-list li.status-refunded .row-button {
+  border-inline-start-color: var(--crimson);
+}
+
 .order-list li.failed {
-  border-inline-start: 3px solid var(--danger);
-  padding-inline-start: 0.5rem;
+  border-inline-start: 3px solid var(--crimson);
+  padding-inline-start: 0.4rem;
+}
+
+.order-list li.status-on-hold .row-button,
+.order-list li.pending .row-button {
+  border-inline-start-color: var(--ochre);
+}
+
+.order-list li.status-processing .row-button {
+  border-inline-start-color: var(--steel);
 }
 
 .order-list .row-button > * {
@@ -1595,25 +2391,46 @@ p.saving {
 }
 
 .status {
-  font-size: 0.8rem;
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  background: var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.14rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--pause-soft);
+  color: var(--pause-ink);
 }
 
 .status.completed {
-  background: color-mix(in srgb, var(--ok) 25%, transparent);
+  background: var(--forest-soft);
+  color: var(--forest-ink);
 }
 
-.status.refunded {
-  background: color-mix(in srgb, var(--danger) 25%, transparent);
+.status.refunded,
+.status.failed,
+.status.cancelled {
+  background: var(--crimson-soft);
+  color: var(--crimson-ink);
+}
+
+.status.on-hold,
+.status.pending {
+  background: var(--ochre-soft);
+  color: var(--ochre-ink);
+}
+
+.status.processing {
+  background: var(--steel-soft);
+  color: var(--steel-ink);
 }
 
 .pager {
   display: flex;
-  gap: 1rem;
+  gap: 0.85rem;
   align-items: center;
   justify-content: center;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
 }
 
 .order-detail table,
@@ -1621,48 +2438,68 @@ p.saving {
 .refund-lines {
   width: 100%;
   border-collapse: collapse;
+  font-size: 0.9rem;
 }
 
 .order-detail td,
 .report td,
 .report th,
 .refund-lines td {
-  padding: 0.45rem 0.25rem;
-  border-bottom: 1px solid var(--line);
+  padding: 0.5rem 0.35rem;
+  border-bottom: 1px solid var(--border);
   text-align: start;
+}
+
+.report th {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .order-detail tr.grand td {
   font-weight: 700;
-  font-size: 1.1rem;
+  font-size: 1.05rem;
 }
 
 .order-detail tr.refund td {
-  color: var(--danger);
+  color: var(--crimson);
 }
 
+/* Report KPI ledger strip (clean hairline cards) */
 .report .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 0.5rem;
   margin: 0.5rem 0 1rem;
 }
 
 .report .stats div {
-  background: var(--tile);
-  border: 1px solid var(--control-border);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 0.75rem;
+  padding: 0.75rem 0.9rem;
   display: flex;
   flex-direction: column;
+  gap: 0.15rem;
   min-width: 0;
   overflow-wrap: anywhere;
-  box-shadow: 0 2px 10px rgb(2 6 17 / 0.08);
+  box-shadow: var(--shadow-sm);
+}
+
+.report .stats span {
+  font-size: 0.78rem;
+  color: var(--ink-3);
+  font-weight: 500;
 }
 
 .report .stats strong {
-  font-size: clamp(1.05rem, 2.5vw, 1.4rem);
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  font-size: clamp(1.05rem, 2.4vw, 1.35rem);
+  font-weight: 700;
+  color: var(--ink);
 }
 
 .variation-filters {
@@ -1680,7 +2517,7 @@ p.saving {
 
 .axis-label {
   font-size: 0.85rem;
-  color: var(--muted);
+  color: var(--ink-2);
   min-width: 4.5rem;
 }
 
@@ -1695,12 +2532,13 @@ p.saving {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  border: 2px solid var(--control-border);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg);
 }
 
 .pin-dot.filled {
-  background: var(--accent-fill);
-  border-color: var(--accent-fill);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .shift-bar {
@@ -1709,35 +2547,40 @@ p.saving {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.65rem 0.85rem;
-  border: 1px solid var(--control-border);
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--panel);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
 }
 
+/* Customer-facing secondary display */
 .customer-display {
   min-height: 100dvh;
   padding: max(1.5rem, env(safe-area-inset-top)) max(1.5rem, env(safe-area-inset-right)) max(1.5rem, env(safe-area-inset-bottom)) max(1.5rem, env(safe-area-inset-left));
   display: grid;
   grid-template-columns: 1.2fr 1fr;
-  gap: 1.5rem;
+  gap: 1.25rem;
   background: var(--bg);
 }
 
 .customer-display-panel {
-  background: var(--panel);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   padding: 1.5rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;
+  box-shadow: var(--shadow-sm);
 }
 
 .customer-display-total {
-  font-size: clamp(2rem, 6vw, 3.5rem);
-  font-weight: 800;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  font-size: clamp(2rem, 6vw, 3.5rem);
+  font-weight: 750;
+  color: var(--ink);
 }
 
 .refund-splits {
@@ -1747,77 +2590,83 @@ p.saving {
 }
 
 .settings section {
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 1rem;
+  padding: 1.1rem;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  max-width: 640px;
+  max-width: 660px;
+  box-shadow: var(--shadow-sm);
 }
 
 .settings h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
 }
 
-/* A label-like field whose control is a row of buttons rather than one input,
-   so tapping the text around them can't press the first one. */
 .field {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-  font-size: 0.9rem;
-  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
-/* Accent swatches: the shop picks its colour at a glance. */
+/* Booyaka v3 accent swatches */
 .swatches {
   display: flex;
-  gap: 0.6rem;
+  gap: 0.55rem;
+  flex-wrap: wrap;
 }
 
 .swatch {
-  width: 48px;
-  min-width: 48px;
-  height: 48px;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
   padding: 0;
   border-radius: 50%;
   border: 2px solid transparent;
+  box-shadow: none;
 }
 
 .swatch.active {
-  border-color: var(--text);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.swatch[data-swatch='cyan'] {
-  background: linear-gradient(135deg, #0891b2, #22d3ee);
+.swatch[data-swatch='terracotta'] {
+  background: linear-gradient(135deg, #d94e2a, #f06a43);
 }
 
-.swatch[data-swatch='violet'] {
-  background: linear-gradient(135deg, #7c3aed, #a78bfa);
+.swatch[data-swatch='forest'] {
+  background: linear-gradient(135deg, #15803d, #34d399);
 }
 
-.swatch[data-swatch='magenta'] {
-  background: linear-gradient(135deg, #be185d, #f472b6);
+.swatch[data-swatch='ochre'] {
+  background: linear-gradient(135deg, #b45309, #fbbf24);
 }
 
-.swatch[data-swatch='amber'] {
-  background: linear-gradient(135deg, #b45309, #f59e0b);
+.swatch[data-swatch='crimson'] {
+  background: linear-gradient(135deg, #dc2626, #f87171);
 }
 
-.swatch[data-swatch='blue'] {
-  background: linear-gradient(135deg, #2563eb, #60a5fa);
+.swatch[data-swatch='graphite'] {
+  background: linear-gradient(135deg, #27272a, #a1a1aa);
 }
 
-/* The custom-colour swatch is the input itself: a round well of the shop's own colour. */
 input[type='color'].swatch {
   appearance: none;
   -webkit-appearance: none;
   padding: 0;
-  border: 2px solid var(--line-strong);
+  border: 2px solid var(--border-strong);
   background: none;
   cursor: pointer;
 }
@@ -1833,31 +2682,32 @@ input[type='color'].swatch::-webkit-color-swatch {
 
 .row-actions {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.45rem;
   flex-wrap: wrap;
 }
+
+/* --------------------------------------------------------------------------
+   Toasts
+   -------------------------------------------------------------------------- */
 
 .toast {
   position: fixed;
   bottom: calc(1rem + var(--kb, 0px) + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
-  background: var(--panel-glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--line-strong);
-  color: var(--text);
-  padding: 0.75rem 1.25rem;
-  border-radius: 999px;
-  box-shadow: 0 12px 32px rgb(2 6 17 / 0.3);
-  z-index: 20;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--ink);
+  padding: 0.6rem 1.1rem;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  z-index: 60;
   max-width: calc(100% - 2rem - env(safe-area-inset-left) - env(safe-area-inset-right));
-  /* Never in the way of the button under it. */
   pointer-events: none;
+  font-size: 0.9rem;
+  font-weight: 500;
 }
 
-/* A toast with something to click lines its pieces up; only the button itself
-   takes the clicks, so the toast never stands over a tile that wants them. */
 .toast.can-touch {
   display: flex;
   align-items: center;
@@ -1867,20 +2717,24 @@ input[type='color'].swatch::-webkit-color-swatch {
 .toast button.undo {
   pointer-events: auto;
   border: 0;
-  background: none;
-  color: var(--accent);
-  font-weight: 700;
-  min-height: 48px;
-  padding: 0.25rem 0.6rem;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 650;
+  min-height: 36px;
+  padding: 0.2rem 0.65rem;
+  box-shadow: none;
 }
 
 .toast.error {
-  background: var(--danger);
-  color: var(--on-fill);
+  background: var(--crimson);
+  color: var(--on-crimson);
   border-color: transparent;
 }
 
-/* Kiosk mode: the device is a till, not a browser. */
+/* --------------------------------------------------------------------------
+   Kiosk, Reduced Motion & Embed Mode
+   -------------------------------------------------------------------------- */
+
 html.kiosk,
 html.kiosk body {
   user-select: none;
@@ -1891,14 +2745,20 @@ html.kiosk textarea {
   user-select: text;
 }
 
-/* A cursor nobody is using just reminds the cashier this is a computer. */
 html.cursor-idle,
 html.cursor-idle body,
 html.cursor-idle button {
   cursor: none;
 }
 
-/* Cashiers with reduced-motion preferences get the same UI without the movement. */
+html[data-embed='1'] [data-hide-embed] {
+  display: none !important;
+}
+
+html[data-embed='1'] .app-shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1908,52 +2768,117 @@ html.cursor-idle button {
   }
 }
 
-/* Phones: products above, cart below. */
-@media (max-width: 760px) {
-  .topbar {
-    gap: 0.4rem;
-    padding-inline: max(0.5rem, env(safe-area-inset-left)) max(0.5rem, env(safe-area-inset-right));
+/* --------------------------------------------------------------------------
+   Responsive Breakpoints (Tablet Landscape -> Portrait -> Phone)
+   -------------------------------------------------------------------------- */
+
+@media (max-width: 1199px) {
+  :root {
+    --sidebar-w: 192px;
+  }
+}
+
+@media (max-width: 960px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .topbar nav {
-    min-width: 0;
+  .sidebar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border);
     overflow-x: auto;
+    overflow-y: hidden;
+    padding: 0 8px;
+    gap: 8px;
   }
 
-  .topbar nav button {
-    padding-inline: 0.55rem;
+  .sidebar-brand {
+    border-bottom: 0;
+    padding: 0 6px;
+    height: 48px;
+  }
+
+  .brand-ver,
+  .sidebar-group-title,
+  .sidebar-bottom {
+    display: none;
+  }
+
+  .sidebar-group {
+    padding: 4px 0;
+    flex: 1;
+  }
+
+  .sidebar-nav {
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .sidebar-row {
+    flex: 0 0 auto;
+  }
+
+  .sidebar-item {
+    min-height: 40px;
+    padding: 6px 10px;
+    white-space: nowrap;
+  }
+
+  .topbar.page-head {
+    height: 48px;
+    padding: 0 12px;
+  }
+}
+
+@media (max-width: 760px) {
+  .sidebar-brand .brand-name {
+    display: none;
+  }
+
+  .sidebar-item {
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+
+  .sidebar-item .nav-svg {
+    display: none;
+  }
+
+  .page-head .register-name {
+    display: none;
   }
 
   .sell {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* On a phone the cart is a sheet over the products, so there is nothing to resize. */
   .divider {
     display: none;
   }
 
-  /* On a phone the cart is a sheet over the products, pulled up by its tab, so the grid keeps the
-     whole screen and a long sale gets a long list rather than a short one. */
   .cart {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 5;
+    z-index: 15;
     border-inline-start: 0;
-    border-top: 1px solid var(--line);
-    border-radius: var(--radius) var(--radius) 0 0;
+    border-top: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     max-height: calc(var(--vvh, 100dvh) * 0.8);
     overflow: hidden;
     padding: 0 max(0.75rem, env(safe-area-inset-right)) calc(0.5rem + env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
     gap: 0.35rem;
-    /* max-height rather than transform, so the fixed dialogs inside stay put against the viewport. */
-    transition: max-height 0.25s ease;
+    box-shadow: var(--shadow-md);
+    transition: max-height 0.22s ease;
   }
 
   .cart:not(.open) {
-    max-height: calc(5.5rem + env(safe-area-inset-bottom));
+    max-height: calc(5.2rem + env(safe-area-inset-bottom));
   }
 
   .cart:not(.open) > :not(.cart-tab) {
@@ -1965,41 +2890,46 @@ html.cursor-idle button {
     display: flex;
     align-items: stretch;
     gap: 0.5rem;
-    margin: 0.35rem -0.4rem 0;
+    margin: 0.35rem -0.35rem 0;
   }
 
   .cart-tab .tab-info {
     display: flex;
     flex: 1;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.7rem;
     min-width: 0;
     border: 0;
-    background: none;
-    color: inherit;
+    background: transparent;
+    color: var(--ink);
     min-height: 48px;
     padding: 0.25rem 0.5rem;
     text-align: start;
+    box-shadow: none;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
 
   .cart-tab .tab-charge {
     min-height: 48px;
     padding: 0 1.1rem;
-    font-weight: 600;
+    font-weight: 700;
+    background: var(--forest);
+    border-color: var(--forest);
+    color: var(--on-forest);
   }
 
   .cart-tab .chevron {
-    color: var(--muted);
+    color: var(--ink-3);
   }
 
   .cart-head {
     padding-top: 0.25rem;
   }
 
-  /* The products end above the collapsed tab, not under it. */
   .products {
-    padding-bottom: calc(5rem + env(safe-area-inset-bottom));
-    scroll-padding-bottom: calc(5.2rem + env(safe-area-inset-bottom));
+    padding-bottom: calc(5.4rem + env(safe-area-inset-bottom));
+    scroll-padding-bottom: calc(5.6rem + env(safe-area-inset-bottom));
   }
 
   .line img {
@@ -2012,11 +2942,10 @@ html.cursor-idle button {
   }
 
   .cart-tools button {
-    min-height: 48px;
+    min-height: 44px;
     padding: 0.35rem;
   }
 
-  /* One tax row on a phone; the receipt still itemises each rate. */
   .totals .tax-line {
     display: none;
   }
@@ -2026,7 +2955,7 @@ html.cursor-idle button {
   }
 
   .charge {
-    min-height: 56px;
+    min-height: 54px;
   }
 
   .tile {
@@ -2039,7 +2968,7 @@ html.cursor-idle button {
 
   .tile:not(.text) {
     aspect-ratio: auto;
-    min-height: 128px;
+    min-height: 124px;
   }
 
   .order-list .row-button {
@@ -2047,22 +2976,14 @@ html.cursor-idle button {
     gap: 0.25rem 0.75rem;
   }
 
-  .checkout {
-    grid-template-columns: 1fr;
-  }
-
+  .checkout,
   .customer-display {
     grid-template-columns: 1fr;
   }
 
-  /* The keypad can push Take below the fold on a small phone. */
   .checkout-right > .primary.big {
     position: sticky;
     bottom: env(safe-area-inset-bottom);
-  }
-
-  .register-name {
-    display: none;
   }
 
   .grid {
@@ -2078,20 +2999,25 @@ html.cursor-idle button {
   }
 }
 
-/* Small phones: the green dot alone says all is well, and the tabs need the room. */
-@media (max-width: 400px) {
+@media (max-width: 440px) {
   .status-pill.ok .status-text {
     display: none;
   }
 }
 
+/* --------------------------------------------------------------------------
+   Print Styles
+   -------------------------------------------------------------------------- */
+
 @media print {
   :root {
-    background: #fff;
-    color: #000;
+    background: #ffffff;
+    color: #000000;
   }
 
+  .sidebar,
   .topbar,
+  .shortcuts-popover,
   .search-bar,
   .toast,
   .overlay,
@@ -2099,6 +3025,12 @@ html.cursor-idle button {
   .cart-tab,
   .divider {
     display: none !important;
+  }
+
+  .app-shell {
+    display: block;
+    height: auto;
+    overflow: visible;
   }
 
   .printing-receipt .app {

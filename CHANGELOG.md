@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 (2027-01-02)
+
+- Refresh the till UI with the Booyaka v3 design system (Pure Paper light, Crisp Obsidian dark, Signal Terracotta accent) and Shell C's single 228px sidebar and page-head layout with inline 1.5px stroke SVG icons (`app/src/icons.tsx`), keeping a compact single nav bar on tablet and phone viewports (#26).
+- Add a header light/dark theme toggle backed by `booyaka:theme` `localStorage` persistence (shared via `readStoredTheme()` in `app/src/state.ts`), pre-paint theme initialization in `app/index.html`, and `?embed=1` chrome hiding (#26).
+- Add a keyboard shortcuts popover (`?`) and `Ctrl+Enter` / `Cmd+Enter` shortcut to charge the active sale when no modal is open (#26).
+- Update accent presets to `terracotta`, `forest`, `ochre`, `crimson`, and `graphite`, migrating saved legacy accents (`cyan`, `violet`, `magenta`, `amber`, `blue`) in `app/src/prefs.ts` (#26).
+- Use flat neutral styling (`opacity: 1`) on disabled primary CTAs, update PWA icon and manifest colors to `#0c0c0d` / `#d94e2a`, replace emoji/glyph action buttons with SVG icons, and align refunded order rows with other order items (#26).
+
 ## 1.1.1 (2027-01-01)
 
 - Fix LAN and local bridge thermal printer connections across `settings.tsx`, `bridge.ts`, `epos.ts`, `webprnt.ts`, `prefs.ts`, and `main.tsx`: extract a shared `createHttpTransport` lifecycle, accept both `url` and `endpoint`, normalize origin-only `http(s)://` URLs, fix the bridge placeholder to `http://127.0.0.1:9191/print`, disconnect active transports on switch, persist/restore endpoints across reloads, and enforce loopback validation on LocalBridge `resume()` (#25).

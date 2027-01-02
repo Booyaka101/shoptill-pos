@@ -150,7 +150,7 @@ export function Settings() {
               class={`swatch colour${accentCustom.value ? ' active' : ''}`}
               aria-label={t('Custom colour')}
               title={t('Custom colour')}
-              value={accentCustom.value ?? '#0891b2'}
+              value={accentCustom.value ?? '#d94e2a'}
               onInput={(e) => (accentCustom.value = e.currentTarget.value)}
             />
           </div>

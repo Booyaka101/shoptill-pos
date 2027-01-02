@@ -5,6 +5,7 @@ import { api, ApiError } from '../api';
 import { couponKey, effectiveDiscounts, emptyCart, totals, uid, wireLines, type Cart, type CartLine } from '../cart';
 import { clearCheckoutSession, db, getCheckoutSession, getCustomItems, setCustomItems, setKv, type CheckoutSession, type ParkedCart } from '../db';
 import { t, tn } from '../i18n';
+import { IconTrash } from '../icons';
 import { decimals, formatDecimal, money, parseAmount, parseDecimal } from '../money';
 import { available, onBackorder, room } from '../selling';
 import { boot, cart, cartTotals, checkingOut, notify, online, products, publishParkedChanged, subscribeParkedChanged } from '../state';
@@ -151,8 +152,8 @@ function LineEditor({ line, onClose }: { line: CartLine; onClose: () => void }) 
             </div>
           </div>
         )}
-        <p class="muted small" style="margin:0">
-          Line total <strong class="num">{preview === null ? '—' : money(preview)}</strong>
+        <p class="muted small line-preview">
+          Line total <strong class="num mono">{preview === null ? '-' : money(preview)}</strong>
         </p>
         <button hidden />
       </form>
@@ -496,7 +497,7 @@ function Parked({ onClose }: { onClose: () => void }) {
                 await load();
               }}
             >
-              🗑
+              <IconTrash />
             </button>
           </div>
         );

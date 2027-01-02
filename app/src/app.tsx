@@ -1,7 +1,9 @@
-import { Fragment } from 'preact';
+import { Fragment, type JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import { config } from './api';
 import { t, tn } from './i18n';
-import { boot, cart, failedCount, notify, online, openToPack, pendingCount, queue, register, screen, syncing, toast, toPack, type Screen } from './state';
+import { BrandMark, IconKeyboard, IconMoon, IconOrders, IconReports, IconSell, IconSettings, IconSun, IconUser } from './icons';
+import { boot, cart, failedCount, notify, online, openToPack, pendingCount, queue, register, screen, syncing, theme, toast, toPack, type Screen } from './state';
 import { chooseRegister, pinSwitch, signedIn, signOut, updateReady } from './sync';
 import { CustomerDisplay } from './screens/customer-display';
 import { Login } from './screens/login';
@@ -12,17 +14,72 @@ import { Sell } from './screens/sell';
 import { Settings } from './screens/settings';
 import { ConfirmHost, Modal, Spinner, startViewportVars } from './ui';
 
-const NAV: [Screen, string][] = [
-  ['sell', 'Sell'],
-  ['orders', 'Orders'],
-  ['reports', 'Reports'],
-  ['settings', 'Settings'],
+const NAV: [Screen, string, (props: JSX.SVGAttributes<SVGSVGElement>) => JSX.Element][] = [
+  ['sell', 'Sell', IconSell],
+  ['orders', 'Orders', IconOrders],
+  ['reports', 'Reports', IconReports],
+  ['settings', 'Settings', IconSettings],
 ];
+
+const SCREEN_TITLES: Record<Screen, string> = {
+  sell: 'Sell',
+  orders: 'Orders',
+  reports: 'Reports',
+  settings: 'Settings',
+};
+
+function resolvedTheme(value: typeof theme.value): 'light' | 'dark' {
+  if (value === 'dark' || value === 'light') return value;
+  if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+  return 'light';
+}
+
+function ShortcutsPopover({ onClose }: { onClose: () => void }) {
+  return (
+    <div class="shortcuts-popover" role="dialog" aria-label={t('Keyboard shortcuts')}>
+      <h2>
+        <span>{t('Keyboard shortcuts')}</span>
+        <button type="button" class="link small" onClick={onClose} aria-label={t('Close')}>
+          Esc
+        </button>
+      </h2>
+      <div class="shortcut-row">
+        <span>{t('Search products')}</span>
+        <kbd>/</kbd>
+      </div>
+      <div class="shortcut-row">
+        <span>{t('Charge active sale')}</span>
+        <kbd>Ctrl+Enter</kbd>
+      </div>
+      <div class="shortcut-row">
+        <span>{t('Move across product grid')}</span>
+        <kbd>Arrows</kbd>
+      </div>
+      <div class="shortcut-row">
+        <span>{t('Add tile or take amount')}</span>
+        <kbd>Enter</kbd>
+      </div>
+      <div class="shortcut-row">
+        <span>{t('Close dialog or return')}</span>
+        <kbd>Esc</kbd>
+      </div>
+      <div class="shortcut-row">
+        <span>{t('Toggle shortcuts')}</span>
+        <kbd>?</kbd>
+      </div>
+    </div>
+  );
+}
 
 function RegisterPicker() {
   return (
     <main class="login" dir={boot.value?.rtl ? 'rtl' : 'ltr'}>
       <div class="form">
+        <div class="login-brand">
+          <BrandMark size={18} />
+          <span class="brand-name">ShopTill</span>
+          <span class="brand-ver">{config.version}</span>
+        </div>
         <h1>{t('Which register is this?')}</h1>
         {boot.value!.registers.map((r) => (
           <button key={r.id} class="row-button big" onClick={() => chooseRegister(r)}>
@@ -148,14 +205,51 @@ function PinLockModal({ onClose }: { onClose: () => void }) {
 
 export function App() {
   const [pinModal, setPinModal] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const isCustomerDisplay = typeof location !== 'undefined' && new URLSearchParams(location.search).get('display') === 'customer';
   const dir = boot.value?.rtl ? 'rtl' : 'ltr';
+  const currentTheme = resolvedTheme(theme.value);
 
   useEffect(() => startViewportVars(), []);
   useEffect(() => {
     document.documentElement.dir = dir;
     if (boot.value?.bcp47) document.documentElement.lang = boot.value.bcp47;
   }, [dir, boot.value?.bcp47]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape' && shortcutsOpen) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+      const el = document.activeElement;
+      const inField =
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement ||
+        (el instanceof HTMLElement && el.isContentEditable);
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !inField) {
+        e.preventDefault();
+        setShortcutsOpen((open) => !open);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && screen.value === 'sell' && !document.querySelector('.modal')) {
+        const chargeBtn = document.querySelector<HTMLButtonElement>('#cart button.charge');
+        if (chargeBtn && !chargeBtn.disabled) {
+          e.preventDefault();
+          chargeBtn.click();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shortcutsOpen]);
+
+  const toggleTheme = () => {
+    theme.value = resolvedTheme(theme.value) === 'dark' ? 'light' : 'dark';
+  };
 
   if (isCustomerDisplay) return <CustomerDisplay />;
 
@@ -187,52 +281,114 @@ export function App() {
 
   return (
     <>
-      <div class="app" dir={dir}>
-        <header class="topbar">
-          <nav>
-            {NAV.map(([key, label]) => (
-              <Fragment key={key}>
-                <button class={screen.value === key ? 'active' : ''} onClick={() => (screen.value = key)}>
-                  {t(label)}
+      <div class="app app-shell" dir={dir}>
+        <aside class="sidebar" aria-label={t('Primary navigation')} data-hide-embed>
+          <div class="sidebar-brand">
+            <BrandMark />
+            <span class="brand-name">{boot.value?.store.store_name || config.shopName}</span>
+            <span class="brand-ver">{config.version}</span>
+          </div>
+
+          <div class="sidebar-group">
+            <h2 class="sidebar-group-title">{t('Operations')}</h2>
+            <nav class="sidebar-nav">
+              {NAV.map(([key, label, Icon]) => (
+                <Fragment key={key}>
+                  <div class="sidebar-row">
+                    <button
+                      type="button"
+                      class={`sidebar-item${screen.value === key ? ' active' : ''}`}
+                      onClick={() => (screen.value = key)}
+                    >
+                      <span class="nav-left">
+                        <Icon />
+                        <span>{t(label)}</span>
+                      </span>
+                    </button>
+                    {key === 'orders' && waiting > 0 && (
+                      <button
+                        type="button"
+                        class="badge pack-badge"
+                        aria-label={tn('{count} order to pack', '{count} orders to pack', waiting)}
+                        onClick={() => {
+                          screen.value = 'orders';
+                          openToPack.value = toPack.value.web ? 'web' : 'later';
+                        }}
+                      >
+                        {waiting}
+                      </button>
+                    )}
+                  </div>
+                </Fragment>
+              ))}
+            </nav>
+          </div>
+
+          <div class="sidebar-bottom">
+            <div class="sidebar-meta">
+              <span class="sidebar-meta-k">{t('Register')}</span>
+              <span class="sidebar-meta-v">{register.value.name}</span>
+            </div>
+            <div class="sidebar-credit">Christo Bosch / Booyaka101</div>
+          </div>
+        </aside>
+
+        <div class="ops-main">
+          <header class="topbar page-head" data-hide-embed>
+            <div class="page-head-left">
+              <h1 class="page-title">{t(SCREEN_TITLES[screen.value])}</h1>
+              <span class="register-name page-sub">{register.value.name}</span>
+            </div>
+            <div class="page-head-right">
+              {online.value && (
+                <button type="button" class="status-pill user-pill" onClick={() => setPinModal(true)} title={t('Switch cashier (PIN)')}>
+                  <IconUser />
+                  <span>{boot.value?.user.name ?? t('Switch cashier')}</span>
                 </button>
-                {key === 'orders' && waiting > 0 && (
-                  <button
-                    class="badge"
-                    aria-label={tn('{count} order to pack', '{count} orders to pack', waiting)}
-                    onClick={() => {
-                      screen.value = 'orders';
-                      openToPack.value = toPack.value.web ? 'web' : 'later';
-                    }}
-                  >
-                    {waiting}
-                  </button>
-                )}
-              </Fragment>
-            ))}
-          </nav>
-          <span class="register-name">{register.value.name}</span>
-          {online.value && (
-            <button type="button" class="status-pill" onClick={() => setPinModal(true)} title={t('Switch cashier (PIN)')}>
-              {boot.value?.user.name ?? t('Switch cashier')}
-            </button>
-          )}
-          {updateReady.value && (
-            <button
-              class="status-pill"
-              disabled={cart.value.lines.length > 0}
-              onClick={() => location.reload()}
-              title={cart.value.lines.length ? t('Finish or park this sale first') : t('A newer version of ShopTill is installed on the shop')}
-            >
-              {t('Update')}
-            </button>
-          )}
-          <SyncStatus />
-        </header>
-        {screen.value === 'sell' && <Sell />}
-        {screen.value === 'orders' && <Orders />}
-        {screen.value === 'reports' && <Reports />}
-        {screen.value === 'settings' && <Settings />}
+              )}
+              {updateReady.value && (
+                <button
+                  type="button"
+                  class="status-pill"
+                  disabled={cart.value.lines.length > 0}
+                  onClick={() => location.reload()}
+                  title={cart.value.lines.length ? t('Finish or park this sale first') : t('A newer version of ShopTill is installed on the shop')}
+                >
+                  {t('Update')}
+                </button>
+              )}
+              <SyncStatus />
+              <button
+                type="button"
+                class={`icon-btn${shortcutsOpen ? ' is-active' : ''}`}
+                aria-label={t('Keyboard shortcuts')}
+                aria-expanded={shortcutsOpen}
+                title={t('Keyboard shortcuts (?)')}
+                onClick={() => setShortcutsOpen((open) => !open)}
+              >
+                <IconKeyboard />
+              </button>
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label={currentTheme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
+                title={currentTheme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
+                onClick={toggleTheme}
+              >
+                {currentTheme === 'dark' ? <IconSun /> : <IconMoon />}
+              </button>
+            </div>
+          </header>
+
+          <div class="workspace-body">
+            {screen.value === 'sell' && <Sell />}
+            {screen.value === 'orders' && <Orders />}
+            {screen.value === 'reports' && <Reports />}
+            {screen.value === 'settings' && <Settings />}
+          </div>
+        </div>
       </div>
+      {shortcutsOpen && <ShortcutsPopover onClose={() => setShortcutsOpen(false)} />}
       {pinModal && <PinLockModal onClose={() => setPinModal(false)} />}
       {/* Mounted before anything is said in them, or screen readers may not announce it. */}
       <div role="status">

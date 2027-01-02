@@ -104,15 +104,15 @@ test('the device takes the shop\u2019s colours and tile size, and tiles count wh
   await expect(tile(page, 'Long black').locator('.badge.in-sale')).toHaveCount(0);
 
   // Accent and tile density are per-device choices, and they survive a reload.
-  const navColour = () => page.evaluate(() => getComputedStyle(document.querySelector('.topbar nav button.active')!).color);
+  const navColour = () => page.evaluate(() => getComputedStyle(document.querySelector('nav button.active')!).color);
   const columns = () => page.evaluate(() => getComputedStyle(document.querySelector('.grid')!).gridTemplateColumns.split(' ').length);
   const comfortable = await columns();
-  const cyan = await navColour();
+  const baseAccent = await navColour();
 
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Violet accent' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-accent', 'violet');
-  expect(await navColour()).not.toBe(cyan);
+  await page.getByRole('button', { name: 'Ochre accent' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'ochre');
+  expect(await navColour()).not.toBe(baseAccent);
 
   await page.getByLabel('Product tiles').selectOption('compact');
   await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
@@ -120,15 +120,15 @@ test('the device takes the shop\u2019s colours and tile size, and tiles count wh
   expect(await columns()).toBeGreaterThan(comfortable);
 
   await page.reload();
-  await expect(page.locator('html')).toHaveAttribute('data-accent', 'violet', { timeout: 15000 });
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'ochre', { timeout: 15000 });
   await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
   await expect(tile(page, 'Long black')).toBeVisible({ timeout: 15000 });
 
   // Back the way it was, for the tests that follow.
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Cyan accent' }).click();
+  await page.getByRole('button', { name: 'Terracotta accent' }).click();
   await page.getByLabel('Product tiles').selectOption('comfortable');
-  await expect(page.locator('html')).toHaveAttribute('data-accent', 'cyan');
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'terracotta');
 });
 
 test('the sale reads at a glance: thumbnails, larger text, true black, and / goes to the search', async ({ page }) => {
@@ -280,7 +280,7 @@ test('a custom colour and solid panels are the device\u2019s, kept over a reload
   await signIn(page, 'admin', 'admin');
 
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const navColour = () => page.evaluate(() => getComputedStyle(document.querySelector('.topbar nav button.active')!).color);
+  const navColour = () => page.evaluate(() => getComputedStyle(document.querySelector('nav button.active')!).color);
   const before = await navColour();
 
   await page.getByLabel('Custom colour').fill('#e11d48');
@@ -297,8 +297,8 @@ test('a custom colour and solid panels are the device\u2019s, kept over a reload
 
   // A preset takes over from the custom colour again.
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Cyan accent' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-accent', 'cyan');
+  await page.getByRole('button', { name: 'Terracotta accent' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'terracotta');
   await page.getByLabel(/Solid panels/).setChecked(false);
 });
 

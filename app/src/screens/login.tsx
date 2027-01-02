@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { config } from '../api';
 import { getKv, setKv } from '../db';
 import { t } from '../i18n';
+import { BrandMark } from '../icons';
 import { signIn } from '../sync';
 import { Spinner } from '../ui';
 
@@ -40,6 +41,11 @@ export function Login() {
   return (
     <main class="login">
       <form onSubmit={submit}>
+        <div class="login-brand">
+          <BrandMark size={18} />
+          <span class="brand-name">ShopTill</span>
+          <span class="brand-ver">{config.version}</span>
+        </div>
         <h1>{config.shopName}</h1>
         <p class="muted">{t('Sign in with your shop account.')}</p>
         <label>
